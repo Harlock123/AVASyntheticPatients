@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The generator: synthetic people and their medical lives, and the writers that turn them into FHIR R4, HL7 v2,
+       X12 and CSV, with checks on what they write. No Avalonia, so the tests check it without a window. -->
+  <PropertyGroup>
+    <RootNamespace>AVASyntheticPatients.Core</RootNamespace>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Excel export (.xlsx). -->
+    <PackageReference Include="ClosedXML" Version="0.105.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../AVASyntheticPatients.Fhir/AVASyntheticPatients.Fhir.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AVASyntheticPatients.Tests" />
+  </ItemGroup>
+</Project>

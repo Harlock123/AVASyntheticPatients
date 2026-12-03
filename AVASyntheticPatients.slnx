@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/AVASyntheticPatients.Core/AVASyntheticPatients.Core.csproj" />
+    <Project Path="src/AVASyntheticPatients.Fhir/AVASyntheticPatients.Fhir.csproj" />
+    <Project Path="src/AVASyntheticPatients.Mcp/AVASyntheticPatients.Mcp.csproj" />
+    <Project Path="src/AVASyntheticPatients/AVASyntheticPatients.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AVASyntheticPatients.Tests/AVASyntheticPatients.Tests.csproj" />
+  </Folder>
+</Solution>

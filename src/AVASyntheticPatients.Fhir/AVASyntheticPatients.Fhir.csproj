@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- FHIR R4 as AVA FHIR Explorer reads it (its definitions, FHIRPath and validator, copied): the generator checks
+       every Bundle it writes against the specification with it. No Avalonia. -->
+  <PropertyGroup>
+    <RootNamespace>AVASyntheticPatients.Fhir</RootNamespace>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The FHIR R4 definitions, built by AVA FHIR Explorer's tools/make_definitions.py from the specification (CC0). -->
+    <EmbeddedResource Include="Definitions/r4.json.gz" LogicalName="AVASyntheticPatients.Fhir.Definitions.r4.json.gz" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AVASyntheticPatients.Tests" />
+  </ItemGroup>
+</Project>
