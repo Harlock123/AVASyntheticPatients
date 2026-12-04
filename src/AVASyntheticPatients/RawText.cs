@@ -19,6 +19,9 @@ internal static partial class RawText
     [System.Text.RegularExpressions.GeneratedRegex("\"(?:[^\"\\\\]|\\\\.)*\"(?=\\s*:)|\"(?:[^\"\\\\]|\\\\.)*\"|-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?|true|false|null|[{}\\[\\],:]")]
     private static partial System.Text.RegularExpressions.Regex Token();
 
+    /// <summary>JSON's tokens: strings, numbers, literals and punctuation.</summary>
+    internal static System.Text.RegularExpressions.Regex Tokens => Token();
+
     public static void Fill(InlineCollection inlines, string text, int start, int length, bool json = true)
     {
         inlines.Clear();
@@ -39,7 +42,7 @@ internal static partial class RawText
         if (at < text.Length) Plain(inlines, text[at..], at, start, end, Look.Text, FontWeight.Normal);
     }
 
-    private static bool NextIsColon(string text, int i)
+    internal static bool NextIsColon(string text, int i)
     {
         while (i < text.Length && text[i] is ' ' or '\t') i++;
         return i < text.Length && text[i] == ':';

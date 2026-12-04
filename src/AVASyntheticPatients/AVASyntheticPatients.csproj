@@ -21,6 +21,8 @@
     <PackageReference Include="Avalonia.Skia" Version="11.3.12" />
     <!-- The AI Chat's Anthropic API (Claude, or a local server that speaks it). -->
     <PackageReference Include="Anthropic" Version="13.3.0" />
+    <!-- The Output tab's text view: lays out and colours only the lines on screen. -->
+    <PackageReference Include="Avalonia.AvaloniaEdit" Version="11.4.1" />
     <ProjectReference Include="..\AVASyntheticPatients.Core\AVASyntheticPatients.Core.csproj" />
     <ProjectReference Include="..\AVASyntheticPatients.Mcp\AVASyntheticPatients.Mcp.csproj" />
   </ItemGroup>

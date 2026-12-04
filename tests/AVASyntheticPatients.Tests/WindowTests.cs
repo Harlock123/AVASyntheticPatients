@@ -106,11 +106,11 @@ public sealed class WindowTests
 
             w.Tabs.SelectedIndex = MainWindow.OutputTab;
             w.OutputFormat.SelectedItem = "hl7-oru";
-            Assert.Contains($"PID|1||{p.Person.Mrn}^^^AVASYNTH^MR", Text(w.OutputText));
+            Assert.Contains($"PID|1||{p.Person.Mrn}^^^AVASYNTH^MR", w.OutputText.Text);
             w.OutputFormat.SelectedItem = "fhir";
-            Assert.Contains("\"resourceType\"", Text(w.OutputText));
+            Assert.Contains("\"resourceType\"", w.OutputText.Text);
             w.OutputFormat.SelectedItem = "x12-837";
-            Assert.Contains("CLM*", Text(w.OutputText));
+            Assert.Contains("CLM*", w.OutputText.Text);
             Assert.Contains("KB", w.OutputNote.Text);
         }
         finally { w.Close(); }

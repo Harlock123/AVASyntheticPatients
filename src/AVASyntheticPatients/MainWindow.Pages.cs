@@ -24,7 +24,7 @@ public sealed partial class MainWindow
     public ListBox VisitList { get; } = new() { Background = Look.Sheet };
     public WrapPanel Trends { get; } = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(6) };
     public ComboBox OutputFormat { get; } = new() { ItemsSource = Output.Views, SelectedItem = "fhir", MinWidth = 180 };
-    public SelectableTextBlock OutputText { get; } = new() { FontFamily = Look.Mono, FontSize = Look.FontSize, Foreground = Look.Text, Margin = new Thickness(10), TextWrapping = TextWrapping.NoWrap };
+    public CodeView OutputText { get; } = new();
     public TextBlock OutputNote { get; } = new() { Foreground = Look.Dim, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
     public Button CheckButton { get; } = new() { Content = "Check Everything" };
     public ListBox CheckResults { get; } = new() { Background = Look.Sheet };
@@ -202,7 +202,7 @@ public sealed partial class MainWindow
         var page = new DockPanel();
         DockPanel.SetDock(bar, Dock.Top);
         page.Children.Add(bar);
-        page.Children.Add(new ScrollViewer { Content = OutputText, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto, Background = Look.Sheet });
+        page.Children.Add(OutputText);
         return page;
     }
 
@@ -211,52 +211,13 @@ public sealed partial class MainWindow
     {
         if (Patient is not { } p || Population is not { } pop || OutputFormat.SelectedItem is not string format)
         {
-            OutputText.Inlines?.Clear();
+            OutputText.Clear();
             return;
         }
         var text = Output.ForPatient(pop, p, format);
-        var shown = text.Length > 400_000 ? text[..400_000] : text;
-        if (format is "fhir" or "fhir-transaction" or "ndjson") RawText.Fill(OutputText.Inlines!, shown, -1, 0, json: true);
-        else Plain(OutputText.Inlines!, shown, format);
+        OutputText.Display(text, format);
         var lines = text.Count(c => c == '\n');
-        OutputNote.Text = $"{text.Length / 1024.0:N0} KB, {lines:N0} lines{(shown.Length < text.Length ? " (the start shown)" : "")}. Write Files writes everyone; this is {p.Person.Name}'s part.";
-    }
-
-    /// <summary>HL7, X12 or CSV, with segment IDs (or a CSV's headings) in the accent colour and separators dimmed.</summary>
-    private static void Plain(InlineCollection inlines, string text, string format)
-    {
-        inlines.Clear();
-        var hl7 = format.StartsWith("hl7", StringComparison.Ordinal);
-        var x12 = format.StartsWith("x12", StringComparison.Ordinal);
-        var separators = hl7 ? "|^~&" : x12 ? "*:~" : ",";
-        foreach (var line in text.Split('\n'))
-        {
-            var i = 0;
-            if ((hl7 || x12) && line.Length >= 2)
-            {
-                var end = line.IndexOfAny(hl7 ? ['|'] : ['*']);
-                if (end > 0)
-                {
-                    inlines.Add(new Run(line[..end]) { Foreground = Look.Accent, FontWeight = FontWeight.Bold });
-                    i = end;
-                }
-            }
-            else if (line.StartsWith('#'))
-            {
-                inlines.Add(new Run(line) { Foreground = Look.Accent, FontWeight = FontWeight.Bold });
-                inlines.Add(new LineBreak());
-                continue;
-            }
-            var from = i;
-            for (; i <= line.Length; i++)
-            {
-                if (i < line.Length && !separators.Contains(line[i])) continue;
-                if (i > from) inlines.Add(new Run(line[from..i]) { Foreground = Look.Text });
-                if (i < line.Length) inlines.Add(new Run(line[i].ToString()) { Foreground = Look.Separator });
-                from = i + 1;
-            }
-            inlines.Add(new LineBreak());
-        }
+        OutputNote.Text = $"{text.Length / 1024.0:N0} KB, {lines:N0} lines. Write Files writes everyone; this is {p.Person.Name}'s part.";
     }
 
     // ───────────────────────────── checks ─────────────────────────────

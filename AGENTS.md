@@ -58,7 +58,8 @@ SYNTH_LIVE_SERVER=http://localhost:11434 SYNTH_LIVE_MODEL=qwen3:1.7b dotnet test
   other AVA apps.
 - `src/AVASyntheticPatients/`: `MainWindow.cs` (settings, generating, writing, the view for agents),
   `MainWindow.Pages.cs` (the tabs), `MainWindow.Agents.cs`, `Graphs.cs` (`Series`, `TrendChart`, `BarChart`),
-  `RawText.cs` (JSON colouring and `ViewPainter`), `Agents/` (the chat, the doors, `--mcp` headless).
+  `CodeView.cs` (the Output tab's text: AvaloniaEdit, colouring only the lines on screen), `RawText.cs` (JSON
+  colouring and `ViewPainter`), `Agents/` (the chat, the doors, `--mcp` headless).
 - `tests/AVASyntheticPatients.Tests/`: `CoreTests` (sameness, a population's shape, lives, claims, every format and
   its checks, CSV, writing and the command line), `WindowTests` (and `LiveAgentTests`, `Screenshots`),
   `Agents/AgentTests` (every tool, every recipe, the chat). `Pop` in `TestSupport.cs` makes populations once per run
@@ -88,6 +89,8 @@ SYNTH_LIVE_SERVER=http://localhost:11434 SYNTH_LIVE_MODEL=qwen3:1.7b dotnet test
   place in `AgentTests.ToolNames`, a test, and a line in the README's tool table. Recipes are run call by call.
 - **No real model, keys or user settings in tests.** `SettingsIsolation` points the settings at a temporary folder;
   chat tests answer from the fake servers.
+- **Big text goes in a `CodeView`**, never a text block with a `Run` per token: Avalonia lays those out at a few
+  thousand runs a second, and one patient's FHIR Bundle is 70,000 tokens.
 - **Don't name a Window method `Show()`**: it hides `Window.Show` and breaks the headless tests (`ShowSettings`,
   `ShowView`).
 
