@@ -267,7 +267,7 @@ public sealed partial class MainWindow
     public async Task RunChecks()
     {
         if (Population is not { } pop) return;
-        var formats = ChosenFormats.Where(f => f != "csv").ToList();
+        var formats = Output.Without(ChosenFormats, "csv");
         if (formats.Count == 0) { CheckVerdict.Text = "Tick a format other than CSV to check."; return; }
         CheckButton.IsEnabled = false;
         CheckVerdict.Foreground = Look.Heading;

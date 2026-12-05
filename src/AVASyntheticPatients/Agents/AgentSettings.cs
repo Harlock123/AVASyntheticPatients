@@ -28,6 +28,15 @@ public sealed class AgentSettings
     /// <summary>The folder the chat (and agents attached to the window) write new files in; empty: Documents.</summary>
     public string WorkingFolder { get; set; } = "";
 
+    /// <summary>The formats and file types ticked under WRITE (as Output reads them: "fhir", "x12:834+837P"); null until changed.</summary>
+    public List<string>? WriteFormats { get; set; }
+
+    /// <summary>X12 as one file per transaction, every payer's interchange in it, in place of a file per transaction and payer.</summary>
+    public bool X12OneFile { get; set; }
+
+    /// <summary>View › Theme: "System" (light or dark as the computer is set; dark where it doesn't say) or a palette's name.</summary>
+    public string Theme { get; set; } = "System";
+
     public bool ChatOpen { get; set; }
     public bool ChatAutoContinue { get; set; } = true;
     /// <summary>"Anthropic", or "OpenAICompatible" for Ollama, LM Studio, another computer's server or a cloud service.</summary>

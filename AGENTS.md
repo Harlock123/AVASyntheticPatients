@@ -21,7 +21,7 @@ Chat (F12) and an MCP server (in the open window with `--mcp --attach`, headless
 dotnet build AVASyntheticPatients.slnx
 dotnet test AVASyntheticPatients.slnx
 dotnet run --project src/AVASyntheticPatients [--seed N --patients N …]
-dotnet run --project src/AVASyntheticPatients -- --generate FOLDER --seed N --patients N [--formats fhir,hl7,x12] [--check]
+dotnet run --project src/AVASyntheticPatients -- --generate FOLDER --seed N --patients N [--formats fhir,hl7,x12:834,837P] [--check]
 dotnet run --project src/AVASyntheticPatients -- --mcp --root FOLDER [--seed N --patients N]   # the MCP server on stdio
 dotnet run --project src/AVASyntheticPatients -- --mcp --attach                               # a bridge to the open window
 SYNTH_SHOTS=/tmp/shots dotnet test --filter Screenshots                                       # the README's pictures
@@ -60,7 +60,7 @@ SYNTH_LIVE_SERVER=http://localhost:11434 SYNTH_LIVE_MODEL=qwen3:1.7b dotnet test
     MDM), `X12Writer` (an `Interchange` of `Transaction`s that count their own segments; `.More`: 837I, 277CA, 276/277,
     278, 834), `NcpdpWriter`, `CdaWriter`, `CsvWriter`, `Clock` (local times with the state's UTC offset, and each
     format's date forms).
-  - `Output.cs` (the formats, the files and their paths, a patient in one format, `Write` into a new folder with a
+  - `Output.cs` (the formats, their file types (`Parts`) and the choice of them (`Parse`: "x12:834+837P"), the files and their paths, a patient in one format, `Write` into a new folder with a
     manifest), `Checks.cs` (FHIR through the validator; HL7 and X12 checks), `Statistics.cs`, `GenerateCommand.cs`,
     `Export.cs` (CSV/XLSX).
 - `src/AVASyntheticPatients.Fhir/`: AVA FHIR Explorer's `Definitions/R4` (with `r4.json.gz`), `Fhir/`, `FhirPath/`,
@@ -71,7 +71,7 @@ SYNTH_LIVE_SERVER=http://localhost:11434 SYNTH_LIVE_MODEL=qwen3:1.7b dotnet test
   instructions), and the doors (`LiveListener`, `LiveBridge`, `NetworkListener`, `McpCommandLine`), shared with the
   other AVA apps.
 - `src/AVASyntheticPatients/`: `MainWindow.cs` (settings, generating, writing, the view for agents),
-  `MainWindow.Pages.cs` (the tabs), `MainWindow.Agents.cs`, `Graphs.cs` (`Series`, `TrendChart`, `BarChart`),
+  `MainWindow.Pages.cs` (the tabs), `MainWindow.Formats.cs` (the WRITE choices), `MainWindow.Theme.cs` and `Theme.cs` (View › Theme: `Palette`s, `AppTheme`; `Look`'s brushes are recoloured in place), `AboutDialog.cs`, `MainWindow.Agents.cs`, `Graphs.cs` (`Series`, `TrendChart`, `BarChart`),
   `CodeView.cs` (the Output tab's text: AvaloniaEdit, colouring only the lines on screen), `RawText.cs` (JSON
   colouring and `ViewPainter`), `Agents/` (the chat, the doors, `--mcp` headless).
 - `tests/AVASyntheticPatients.Tests/`: `CoreTests` (sameness, a population's shape, lives, claims, every format and

@@ -25,11 +25,12 @@ public sealed class CdaWriter(Population population)
     /// <summary>The generator's MRNs: under HL7's root for examples.</summary>
     public const string MrnOid = "2.16.840.1.113883.19.5.99999.1";
 
-    public IEnumerable<CdaDocument> All(IEnumerable<PatientRecord>? patients = null)
+    /// <summary>The documents: discharge summaries, progress notes, or both.</summary>
+    public IEnumerable<CdaDocument> All(IEnumerable<PatientRecord>? patients = null, bool discharge = true, bool progress = true)
     {
         var lastYear = population.AsOf.AddYears(-1);
         foreach (var p in patients ?? population.Patients)
-            foreach (var n in Notes.For(p, population.AsOf).Where(n => n.IsDischargeSummary || n.When > lastYear))
+            foreach (var n in Notes.For(p, population.AsOf).Where(n => n.IsDischargeSummary ? discharge : progress && n.When > lastYear))
                 yield return new CdaDocument(p, n, Document(p, n));
     }
 

@@ -59,6 +59,8 @@ public sealed partial class PatientTools(IExplorerHost host)
                 }).ToArray()),
                 ["life"] = "People live in households (singles, couples, families, single parents, older people) that share an address, a family name, means and an employer's plan with a subscriber and dependents; a household's children are born to its mother, so her delivery and the baby's newborn stay match. Each person is lived month by month: wellness visits on the pediatric schedule then yearly, CDC childhood and adult vaccines and a flu shot most seasons, chronic conditions starting by age and risk (obesity, smoking, food insecurity) and followed up with labs that move with treatment (HbA1c falls on metformin, blood pressure on lisinopril, LDL on atorvastatin), anxiety and depression with screening scores, alcohol use found by AUDIT-C, opioid dependence treated with buprenorphine, cancers of the breast, colon and prostate found by mammograms, colonoscopies and PSA tests (or symptoms, later) and treated with surgery, Alzheimer's disease, colds, strep, ear infections, sprains and broken wrists, heart attacks, strokes and broken hips with emergency visits and hospital stays, and pregnancies. Social needs (food, housing, transport) are screened for and change care. People die at rates that rise with age and illness, and nothing happens after. Insurance changes (a new plan, a lapse, Medicare and Part D at 65) and drives claims (the practitioner's and the hospital's, stays paid by DRG), prior authorizations, payments, deductibles, copays and denials; prescriptions are filled at a pharmacy and billed to the drug plan. Every visit has a note.",
                 ["formats"] = new JsonObject(Output.Formats.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)kv.Value))),
+                ["format_parts"] = new JsonObject(Output.Parts.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)new JsonObject(kv.Value.Select(p => KeyValuePair.Create(p.Key, (JsonNode?)p.Description)))))),
+                ["choosing_parts"] = "A format can be narrowed to some of its file types, written \"x12:834,837P\" (or \"x12:834+837P\"): only the X12 834 and 837P files. \"x12\" alone is every X12 file type.",
                 ["patient_views"] = new JsonArray(Output.Views.Select(v => (JsonNode)v).ToArray()),
                 ["code_systems"] = "SNOMED CT and ICD-10-CM (conditions), ICD-10-PCS (hospital procedures), MS-DRG v42.1, LOINC (labs, vital signs, surveys, social needs, notes), RxNorm and NDC (drugs), CVX (vaccines), CPT/HCPCS numbers and UB-04 revenue codes (claims), X12 CARCs (denials), NCPDP reject codes, NUCC taxonomy, CDC race and ethnicity. FHIR resources claim US Core 6.1 and CARIN Blue Button 2.0 profiles; C-CDA documents are R2.1.",
                 ["made_up"] = "Every person, identifier, address and record is made up: names are common ones, towns and streets invented, phones in 555-0100 to 555-0199, Social Security numbers start with 9 (never issued), NPIs have valid check digits but belong to no one.",
@@ -397,7 +399,7 @@ public sealed partial class PatientTools(IExplorerHost host)
     [McpServerTool(Name = "check_output", ReadOnly = true, Idempotent = true, Destructive = false, OpenWorld = false)]
     [Description("Makes the files for the current population (or some patients) without writing them, and checks them: FHIR against the R4 definitions and invariants, HL7 v2 structure and values (every message type), X12 envelopes, counts, HL hierarchy, NPIs and money (837P and 837I claims add up; every 835 balances, by line or, for a DRG-paid stay, by claim; 834 members are complete; 277CA totals agree), NCPDP transmissions (header, NPIs, NDCs, pricing that adds up) and C-CDA documents (header, templates, required sections). Returns each file with its findings; none means it's sound.")]
     public Task<string> CheckOutput(
-        [Description("The formats to check: fhir, fhir-transaction, ndjson, hl7, x12, ncpdp, cda. Default all but ndjson (which is checked a type at a time and is slow on big populations).")] List<string>? formats = null,
+        [Description("The formats to check: fhir, fhir-transaction, ndjson, hl7, x12, ncpdp, cda, each whole or narrowed to some file types (\"x12:834,837P\", \"hl7:adt\"; describe_generator lists them). Default all but ndjson (which is checked a type at a time and is slow on big populations).")] List<string>? formats = null,
         [Description("Only these patients (their numbers). Default: everyone.")] List<int>? patients = null,
         CancellationToken cancel = default) =>
         Answer("checked the output", population =>
@@ -407,7 +409,7 @@ public sealed partial class PatientTools(IExplorerHost host)
             var files = new JsonArray();
             var total = 0;
             var findings = 0;
-            foreach (var f in Output.Files(population, want.Where(x => x != "csv"), chosen))
+            foreach (var f in Output.Files(population, Output.Without(want, "csv"), chosen))
             {
                 cancel.ThrowIfCancellationRequested();
                 total++;
@@ -429,15 +431,16 @@ public sealed partial class PatientTools(IExplorerHost host)
     [Description("Writes the current population (or some patients) as files into a new folder inside the working folder: fhir/ (a Bundle per patient), fhir-transactions/, ndjson/ (bulk data by resource type), hl7/ (ADT, ORU, VXU, SIU, ORM, DFT, RDE and MDM feeds), x12/ (837P, 837I, 277CA, 835, 270/271, 276/277, 278 and 834 per payer), ncpdp/ (pharmacy claims and responses per drug plan), cda/ (C-CDA documents per patient), csv/ (tables), and manifest.json with the settings that make them again. Never writes into a folder that has anything in it.")]
     public Task<string> WriteFiles(
         [Description("The new folder, relative to the working folder: \"synthetic/clinic-100\".")] string folder,
-        [Description("The formats: fhir, fhir-transaction, ndjson, hl7, x12, ncpdp, cda, csv. Default all.")] List<string>? formats = null,
+        [Description("The formats: fhir, fhir-transaction, ndjson, hl7, x12, ncpdp, cda, csv, each whole or narrowed to some file types: \"x12:834,837P\" writes only the X12 834 and 837P files, \"csv:patients+claims\" two tables (describe_generator lists them). Default all.")] List<string>? formats = null,
         [Description("Only these patients (their numbers). Default: everyone.")] List<int>? patients = null,
+        [Description("X12 as one file per transaction (x12/834.x12) with every payer's interchange in it, in place of a file per transaction and payer (x12/834-SYNBP1.x12, the default, as trading partners exchange them).")] bool x12_one_file = false,
         CancellationToken cancel = default) =>
         Answer("wrote files", population =>
         {
             var full = _files.Resolve(folder);
             var chosen = patients is { Count: > 0 } ? patients.Select(population.Patient).ToList() : null;
             var want = formats is { Count: > 0 } ? formats : [.. Output.Formats.Keys];
-            var written = Output.Write(population, full, want, chosen, cancel);
+            var written = Output.Write(population, full, want, chosen, cancel, x12_one_file);
             foreach (var f in written) _files.Wrote(Path.Combine(full, f));
             return new JsonObject
             {

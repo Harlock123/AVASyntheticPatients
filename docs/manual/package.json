@@ -1,0 +1,8 @@
+{
+  "name": "avasyntheticpatients-user-guide",
+  "private": true,
+  "description": "Builds the AVA Synthetic Patients user guide (build.sh)",
+  "dependencies": {
+    "docx": "9.5.1"
+  }
+}

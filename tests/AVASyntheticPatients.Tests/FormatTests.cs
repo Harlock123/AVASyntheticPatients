@@ -151,4 +151,74 @@ public sealed class FormatTests
         // CPT codes go out without AMA's descriptions: the generator's own words are the text.
         Assert.DoesNotMatch("\"system\": \"http://www.ama-assn.org/go/cpt\",\\s*\"code\": \"\\d{5}\",\\s*\"display\"", json);
     }
+
+    [Fact]
+    public void A_format_can_be_narrowed_to_some_of_its_file_types()
+    {
+        // Read the ways a choice can be written: a whole format, some of its file types, a command line's commas.
+        var chosen = Output.Parse(["fhir", "x12:834", "837p", "hl7:adt+ORU", "csv:patients"]);
+        Assert.Null(chosen["fhir"]);
+        Assert.Equal(["834", "837P"], chosen["x12"]!.Order());
+        Assert.Equal(["adt", "oru"], chosen["hl7"]!.Order());
+        Assert.Equal(["fhir", "hl7:adt+oru", "x12:837P+834", "csv:patients"], Output.Describe(chosen));
+        Assert.Null(Output.Parse(["x12:834", "x12"])["x12"]);
+        Assert.Null(Output.Parse(["ncpdp:requests+responses"])["ncpdp"]);
+        Assert.Equal(["fhir", "x12:834"], Output.Without(["fhir", "csv:claims", "x12:834"], "csv"));
+        Assert.Throws<ArgumentException>(() => Output.Parse(["x12:999"]));
+        Assert.Throws<ArgumentException>(() => Output.Parse(["fhir:patients"]));
+        Assert.Throws<ArgumentException>(() => Output.Parse(["834"]));
+
+        // Only the chosen files are made, and each is sound on its own.
+        var pop = global::AVASyntheticPatients.Tests.Pop.Make(60, 3);
+        var files = Output.Files(pop, ["x12:834,837P", "hl7:adt", "ncpdp:responses", "cda:discharge-summary", "csv:patients+claims"]).ToList();
+        Assert.All(files.Where(f => f.Kind == "x12"), f => Assert.Matches("^x12/(834|837P)-", f.Path));
+        Assert.Contains(files, f => f.Path.StartsWith("x12/834-", StringComparison.Ordinal));
+        Assert.Contains(files, f => f.Path.StartsWith("x12/837P-", StringComparison.Ordinal));
+        Assert.Equal(["hl7/adt.hl7"], files.Where(f => f.Kind == "hl7").Select(f => f.Path));
+        Assert.All(files.Where(f => f.Kind == "ncpdp"), f => Assert.EndsWith("-responses.ncpdp", f.Path));
+        Assert.All(files.Where(f => f.Kind == "cda"), f => Assert.EndsWith("-discharge-summary.xml", f.Path));
+        Assert.Equal(["csv/patients.csv", "csv/claims.csv"], files.Where(f => f.Kind == "csv").Select(f => f.Path));
+        Assert.Empty(files.Where(f => f.Kind != "csv").SelectMany(Output.Check));
+
+        // The same 834s as when every X12 file is written, but for the interchange's control numbers.
+        static string Body(string x12) => Regex.Replace(x12, @"^(ISA|GS|ST|SE|GE|IEA)\*.*$", "", RegexOptions.Multiline);
+        var all = Output.Files(pop, ["x12"]).Where(f => f.Path.StartsWith("x12/834-", StringComparison.Ordinal)).ToDictionary(f => f.Path, f => f.Text);
+        var some = files.Where(f => f.Path.StartsWith("x12/834-", StringComparison.Ordinal)).ToList();
+        Assert.Equal(all.Count, some.Count);
+        Assert.All(some, f => Assert.Equal(Body(all[f.Path].Replace("~", "~\n")), Body(f.Text.Replace("~", "~\n"))));
+
+        // The manifest says what was chosen.
+        var folder = Path.Combine(global::AVASyntheticPatients.Tests.Pop.Folder(), "parts");
+        Output.Write(pop, folder, ["x12:834", "csv:patients"]);
+        Assert.Contains("\"x12:834\"", File.ReadAllText(Path.Combine(folder, "manifest.json")));
+    }
+
+    [Fact]
+    public void X12_can_be_one_file_per_transaction_with_every_payers_interchange_in_it()
+    {
+        var pop = global::AVASyntheticPatients.Tests.Pop.Make(60, 3);
+        var apart = Output.Files(pop, ["x12:834,837P"]).ToList();
+        var together = Output.Files(pop, ["x12:834,837P"], x12OneFile: true).ToList();
+        Assert.Equal(["x12/837P.x12", "x12/834.x12"], together.Select(f => f.Path));
+        foreach (var (t, file) in new[] { ("837P", together[0]), ("834", together[1]) })
+        {
+            var payers = apart.Where(f => f.Path.StartsWith($"x12/{t}-", StringComparison.Ordinal)).ToList();
+            Assert.True(payers.Count > 1);
+            // The payers' interchanges one after another, each still addressed to its payer.
+            Assert.Equal(string.Concat(payers.Select(f => f.Text)), file.Text);
+            Assert.Equal(payers.Count, Regex.Matches(file.Text, "^ISA\\*", RegexOptions.Multiline).Count);
+            Assert.Empty(Output.Check(file));
+        }
+
+        // A fault in the second interchange is found, and said to be there.
+        var second = together[1].Text.IndexOf("\nISA*", StringComparison.Ordinal) + 1;
+        var se = together[1].Text.IndexOf("SE*", second, StringComparison.Ordinal);
+        var broken = together[1] with { Text = together[1].Text[..se] + "SE*1" + together[1].Text[(se + 3)..] };
+        Assert.Contains(Output.Check(broken), f => f.Where.StartsWith("interchange 2:", StringComparison.Ordinal));
+
+        var folder = Path.Combine(global::AVASyntheticPatients.Tests.Pop.Folder(), "one");
+        var written = Output.Write(pop, folder, ["x12:834"], x12OneFile: true);
+        Assert.Equal(["x12/834.x12", "manifest.json"], written);
+        Assert.Contains("one per transaction, every payer", File.ReadAllText(Path.Combine(folder, "manifest.json")));
+    }
 }

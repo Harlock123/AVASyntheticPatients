@@ -46,7 +46,9 @@ public sealed partial class MainWindow : Window
     public TextBlock IllnessText { get; } = new() { Foreground = Look.Dim, FontSize = 11 };
     public Button GenerateButton { get; } = new() { Content = "Generate", HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Center };
     public Button WriteButton { get; } = new() { Content = "Write Files…", HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Center };
-    public Dictionary<string, CheckBox> FormatBoxes { get; } = Output.Formats.Keys.ToDictionary(k => k, k => new CheckBox { Content = k, IsChecked = k != "fhir-transaction", FontSize = 12 });
+    public Dictionary<string, CheckBox> FormatBoxes { get; } = Output.Formats.Keys.ToDictionary(k => k, k => Output.Parts.ContainsKey(k)
+        ? new GroupCheckBox { Content = k, IsChecked = true, FontSize = 12 }
+        : new CheckBox { Content = k, IsChecked = k != "fhir-transaction", FontSize = 12 });
 
     public TabControl Tabs { get; } = new();
     public TextBlock txtStatusBar { get; } = new() { Foreground = Look.Heading, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
@@ -119,6 +121,9 @@ public sealed partial class MainWindow : Window
         Content = root;
         KeyDown += OnKey;
         SetUpAgents();
+        if (AgentSettings.WriteFormats is { } remembered) ChooseFormats(remembered);
+        X12OneFileBox.IsChecked = AgentSettings.X12OneFile;
+        UseTheme(AgentSettings.Theme);
 
         // Start with a population: the one asked for on the command line, else the defaults.
         ShowSettings(start ?? new Settings());
@@ -162,6 +167,8 @@ public sealed partial class MainWindow : Window
             {
                 Item("_Bigger Text", () => SetFont(_fontSize + 1), Key.OemPlus),
                 Item("_Smaller Text", () => SetFont(_fontSize - 1), Key.OemMinus),
+                new Separator(),
+                ThemeMenu,
             },
         };
         ChatMenuItem.Click += OnToggleChatClick;
@@ -182,7 +189,7 @@ public sealed partial class MainWindow : Window
         var help = new MenuItem
         {
             Header = "_Help",
-            ItemsSource = new object[] { Item("_About", () => Say($"AVA Synthetic Patients {typeof(MainWindow).Assembly.GetName().Version?.ToString(3)}: made-up patients as FHIR R4, HL7 v2, X12 and CSV. Every person and record is invented. MIT licence, Lonnie Watson.")) },
+            ItemsSource = new object[] { Item("_About", () => _ = ShowAbout()) },
         };
         return new Menu { ItemsSource = new[] { file, view, ai, help }, Background = Look.Bar };
     }
@@ -227,12 +234,7 @@ public sealed partial class MainWindow : Window
         GenerateButton.Margin = new Thickness(0, 12, 0, 0);
         GenerateButton.Click += (_, _) => _ = Generate();
         form.Children.Add(GenerateButton);
-        Heading("WRITE");
-        foreach (var (key, box) in FormatBoxes)
-        {
-            ToolTip.SetTip(box, Output.Formats[key]);
-            form.Children.Add(box);
-        }
+        AddFormatPicker(form);
         WriteButton.Click += (_, _) => _ = WriteFiles();
         form.Children.Add(WriteButton);
         form.Children.Add(new TextBlock
@@ -339,9 +341,6 @@ public sealed partial class MainWindow : Window
 
     // ───────────────────────────── writing ─────────────────────────────
 
-    /// <summary>The formats ticked on the left.</summary>
-    public List<string> ChosenFormats => FormatBoxes.Where(kv => kv.Value.IsChecked == true).Select(kv => kv.Key).ToList();
-
     /// <summary>Write Files…: the population's files, in a new folder inside the one chosen.</summary>
     public async Task<string?> WriteFiles()
     {
@@ -357,7 +356,8 @@ public sealed partial class MainWindow : Window
         try
         {
             Say($"Writing {string.Join(", ", formats)}…");
-            var written = await Task.Run(() => Output.Write(population, folder, formats));
+            var oneFile = X12OneFileBox.IsChecked == true;
+            var written = await Task.Run(() => Output.Write(population, folder, formats, x12OneFile: oneFile));
             Say($"Wrote {written.Count:N0} files to {folder}.");
             return folder;
         }
@@ -455,4 +455,7 @@ public sealed partial class MainWindow : Window
 
     /// <summary>A line in the status bar.</summary>
     internal void Say(string text) => txtStatusBar.Text = text;
+
+    /// <summary>Help › About, centred on this window.</summary>
+    public Task ShowAbout() => AVASyntheticPatients.Agents.ChatLook.ShowModal(new AboutDialog(), this);
 }

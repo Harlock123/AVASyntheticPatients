@@ -5,6 +5,7 @@ using Avalonia.Controls.Documents;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using AVASyntheticPatients.Agents;
 using AVASyntheticPatients.Agents.Chat;
 using AVASyntheticPatients.Core;
@@ -181,6 +182,91 @@ public sealed class WindowTests
             AgentTests.Wait(bridge.DisposeAsync().AsTask().ContinueWith(_ => true));
             w.Close();
         }
+    });
+
+    [Fact]
+    public void Formats_are_chosen_whole_or_by_file_type_and_remembered() => HeadlessApp.Run(() =>
+    {
+        var w = Open(5, 1);
+        try
+        {
+            void Click(Button b) => b.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Click(w.NoFormatsButton);
+            Assert.Empty(w.ChosenFormats);
+            Assert.All(w.PartBoxes.Values.SelectMany(p => p.Values), c => Assert.False(c.IsChecked));
+            Click(w.AllFormatsButton);
+            Assert.Equal(Output.Formats.Keys, w.ChosenFormats);
+            Assert.Equal("11 of 11", w.PartCounts["x12"].Text);
+
+            // Just the 834 and 837P of the X12 files: the X12 box goes half-ticked.
+            Click(w.NoFormatsButton);
+            Assert.False(w.PartPanels["x12"].IsVisible);
+            w.PartBoxes["x12"]["834"].IsChecked = true;
+            w.PartBoxes["x12"]["837P"].IsChecked = true;
+            Assert.Null(w.FormatBoxes["x12"].IsChecked);
+            Assert.Equal("2 of 11", w.PartCounts["x12"].Text);
+            Assert.Equal(["x12:837P+834"], w.ChosenFormats);
+            Assert.Equal(["x12:837P+834"], w.AgentSettings.WriteFormats);
+            if (Environment.GetEnvironmentVariable("FORMATS_PNG") is { Length: > 0 } png)
+            {
+                var form = (StackPanel)w.PartPanels["x12"].Parent!;
+                var row = (DockPanel)form.Children[form.Children.IndexOf(w.PartPanels["x12"]) - 1];
+                ((Button)row.Children[0]).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                w.FormatBoxes["fhir"].IsChecked = true;
+                ((ScrollViewer)form.Parent!).Offset = new Avalonia.Vector(0, 10000);
+                Settle();
+                w.CaptureRenderedFrame()?.Save(png);
+                Assert.True(w.PartPanels["x12"].IsVisible);
+                w.FormatBoxes["fhir"].IsChecked = false;
+            }
+
+            // Clicking a half-ticked format ticks all of it; clicking again clears it.
+            w.FormatBoxes["x12"].RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Enter });
+            Assert.True(w.FormatBoxes["x12"].IsChecked);
+            Assert.All(w.PartBoxes["x12"].Values, c => Assert.True(c.IsChecked));
+            w.FormatBoxes["x12"].RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Enter });
+            Assert.Empty(w.ChosenFormats);
+
+            // X12 as one file per transaction: off unless chosen, and remembered.
+            Assert.False(w.X12OneFileBox.IsChecked);
+            w.X12OneFileBox.IsChecked = true;
+            Assert.True(w.AgentSettings.X12OneFile);
+            w.X12OneFileBox.IsChecked = false;
+
+            // A choice put back, as the next run does from the settings.
+            w.ChooseFormats(["fhir", "hl7:adt", "csv:patients+claims"]);
+            Assert.Equal(["fhir", "hl7:adt", "csv:patients+claims"], w.ChosenFormats);
+            Assert.True(w.FormatBoxes["fhir"].IsChecked);
+            Assert.Null(w.FormatBoxes["hl7"].IsChecked);
+            Assert.False(w.FormatBoxes["x12"].IsChecked);
+        }
+        finally
+        {
+            w.ChooseFormats(Output.Formats.Keys.Where(k => k != "fhir-transaction"));
+            w.AgentSettings.WriteFormats = null;
+            w.Close();
+        }
+    });
+
+    [Fact]
+    public void About_opens_centred_on_the_window_and_ok_closes_it() => HeadlessApp.Run(() =>
+    {
+        var w = Open(5, 1);
+        try
+        {
+            var shown = w.ShowAbout();
+            Settle();
+            var about = Assert.Single(w.OwnedWindows.OfType<AboutDialog>());
+            Assert.Equal(WindowStartupLocation.CenterOwner, about.WindowStartupLocation);
+            Assert.Contains(about.GetVisualDescendants(), v => v is AboutArt);
+            Assert.True(about.Ok.IsDefault && about.Ok.IsCancel);
+            if (Environment.GetEnvironmentVariable("ABOUT_PNG") is { Length: > 0 } png) about.CaptureRenderedFrame()?.Save(png);
+            about.Ok.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Settle();
+            Assert.True(shown.IsCompleted);
+            Assert.Empty(w.OwnedWindows);
+        }
+        finally { w.Close(); }
     });
 
     [Fact]
@@ -391,6 +477,9 @@ public sealed class Screenshots
             Save(w, Path.Combine(dir, "ai-chat.png"));
             panel.SetupOpen = true;
             Save(w, Path.Combine(dir, "ai-chat-setup.png"));
+            panel.SetupOpen = false;
+            panel.ToggleTimeline();
+            Save(w, Path.Combine(dir, "ai-chat-timeline.png"));
         }
         finally { w.Close(); }
     });

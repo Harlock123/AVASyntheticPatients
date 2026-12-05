@@ -2,28 +2,31 @@ using Avalonia.Media;
 
 namespace AVASyntheticPatients;
 
-/// <summary>The colours and fonts the window is drawn in: dark, as the other AVA explorers, with element names in teal.</summary>
+/// <summary>
+/// The colours and fonts the window is drawn in. The brushes are changed in place when the theme changes
+/// (<see cref="AppTheme.Apply"/>), so everything drawn with them follows; they start in the AVA apps' dark look.
+/// </summary>
 internal static class Look
 {
-    public static readonly IBrush Window = Brush("#14161B");
-    public static readonly IBrush Bar = Brush("#1B1E25");
-    public static readonly IBrush Border = Brush("#2D323D");
-    public static readonly IBrush Heading = Brush("#8C93A1");
-    public static readonly IBrush Text = Brush("#DDE1E8");
-    public static readonly IBrush Dim = Brush("#7D8594");
-    public static readonly IBrush Accent = Brush("#7FD1C7");
-    public static readonly IBrush Value = Brush("#F2D18B");
-    public static readonly IBrush Separator = Brush("#6E7686");
-    public static readonly IBrush Highlight = Brush("#5A4A12");
-    public static readonly IBrush HighlightText = Brush("#FFF3C4");
-    public static readonly IBrush Error = Brush("#FF7A7A");
-    public static readonly IBrush Warning = Brush("#F2B66D");
-    public static readonly IBrush Sheet = Brush("#101217");
-    public static readonly IBrush Link = Brush("#8DB8FF");
-    public static readonly IBrush Server = Brush("#C3A6FF");
-    public static readonly IBrush Good = Brush("#8FD694");
-    public static readonly IBrush Band = Brush("#1E3A34");
-    public static readonly IBrush Card = Brush("#1A1D24");
+    public static readonly SolidColorBrush Window = new();
+    public static readonly SolidColorBrush Bar = new();
+    public static readonly SolidColorBrush Border = new();
+    public static readonly SolidColorBrush Heading = new();
+    public static readonly SolidColorBrush Text = new();
+    public static readonly SolidColorBrush Dim = new();
+    public static readonly SolidColorBrush Accent = new();
+    public static readonly SolidColorBrush Value = new();
+    public static readonly SolidColorBrush Separator = new();
+    public static readonly SolidColorBrush Highlight = new();
+    public static readonly SolidColorBrush HighlightText = new();
+    public static readonly SolidColorBrush Error = new();
+    public static readonly SolidColorBrush Warning = new();
+    public static readonly SolidColorBrush Sheet = new();
+    public static readonly SolidColorBrush Link = new();
+    public static readonly SolidColorBrush Server = new();
+    public static readonly SolidColorBrush Good = new();
+    public static readonly SolidColorBrush Band = new();
+    public static readonly SolidColorBrush Card = new();
 
     /// <summary>A fixed-width face, with fallbacks on every platform.</summary>
     public static readonly FontFamily Mono = new("Cascadia Mono, Consolas, Menlo, DejaVu Sans Mono, Liberation Mono, Courier New, monospace");
@@ -32,5 +35,29 @@ internal static class Look
     public const double SmallestFont = 8;
     public const double BiggestFont = 28;
 
-    private static SolidColorBrush Brush(string colour) => new(Color.Parse(colour));
+    static Look() => Use(Palette.Dark);
+
+    /// <summary>Recolours every brush from a palette.</summary>
+    public static void Use(Palette p)
+    {
+        Window.Color = p.Window;
+        Bar.Color = p.Bar;
+        Border.Color = p.Border;
+        Heading.Color = p.Heading;
+        Text.Color = p.Text;
+        Dim.Color = p.Dim;
+        Accent.Color = p.Accent;
+        Value.Color = p.Value;
+        Separator.Color = p.Separator;
+        Highlight.Color = p.Highlight;
+        HighlightText.Color = p.HighlightText;
+        Error.Color = p.Error;
+        Warning.Color = p.Warning;
+        Sheet.Color = p.Sheet;
+        Link.Color = p.Link;
+        Server.Color = p.Server;
+        Good.Color = p.Good;
+        Band.Color = p.Band;
+        Card.Color = p.Card;
+    }
 }

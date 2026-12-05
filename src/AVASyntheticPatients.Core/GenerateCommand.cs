@@ -3,7 +3,7 @@ using System.Globalization;
 namespace AVASyntheticPatients.Core;
 
 /// <summary>
-/// <c>AVASyntheticPatients --generate FOLDER [settings] [--formats …] [--check]</c>: makes a population, writes its
+/// <c>AVASyntheticPatients --generate FOLDER [settings] [--formats …] [--x12-one-file] [--check]</c>: makes a population, writes its
 /// files into a new folder and exits, for scripts and build pipelines. With --check it checks the files first and
 /// exits 1 if anything isn't sound.
 /// </summary>
@@ -55,7 +55,7 @@ public static class GenerateCommand
         {
             s = Parse(args, out formats, out check, out folder);
             if (folder == null) throw new ArgumentException("--generate needs the folder to write.");
-            foreach (var f in formats.Where(f => !Output.Formats.ContainsKey(f))) throw new ArgumentException($"\"{f}\" isn't a format: {string.Join(", ", Output.Formats.Keys)}.");
+            formats = Output.Describe(Output.Parse(formats));
         }
         catch (ArgumentException e)
         {
@@ -66,7 +66,7 @@ public static class GenerateCommand
         output.WriteLine($"Made {s.Patients:N0} patients (seed {s.Seed}, as of {s.AsOf:yyyy-MM-dd}).");
         if (check)
         {
-            var findings = Output.Files(population, formats.Where(f => f != "csv")).SelectMany(Output.Check).ToList();
+            var findings = Output.Files(population, Output.Without(formats, "csv")).SelectMany(Output.Check).ToList();
             foreach (var f in findings.Take(50)) errors.WriteLine($"{f.File} {f.Where}: {f.Text}");
             if (findings.Count > 0)
             {
@@ -77,7 +77,7 @@ public static class GenerateCommand
         }
         try
         {
-            var written = Output.Write(population, Path.GetFullPath(folder), formats);
+            var written = Output.Write(population, Path.GetFullPath(folder), formats, x12OneFile: args.Contains("--x12-one-file", StringComparer.OrdinalIgnoreCase));
             output.WriteLine($"Wrote {written.Count} files to {Path.GetFullPath(folder)}.");
             return 0;
         }

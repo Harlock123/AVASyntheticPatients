@@ -22,7 +22,7 @@ internal static class SettingsIsolation
 {
     [ModuleInitializer]
     internal static void Isolate() =>
-        AgentSettings.FolderOverride = Directory.CreateTempSubdirectory("avasyntheticpatients-agents-").FullName;
+        AgentSettings.FolderOverride = TestFolders.New("agents-");
 }
 
 internal sealed class AvaloniaThread : IUiThread

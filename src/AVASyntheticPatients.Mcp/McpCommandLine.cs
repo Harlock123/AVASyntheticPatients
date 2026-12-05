@@ -37,8 +37,12 @@ public static class McpCommandLine
                          Serve HTTPS with this certificate and private key (PEM files).
 
         AVASyntheticPatients --generate FOLDER [--seed N] [--patients N] [--min-age N] [--max-age N] [--as-of YYYY-MM-DD]
-                         [--years N] [--state XX] [--formats fhir,ndjson,hl7,x12,csv] [--check]
+                         [--years N] [--state XX] [--formats fhir,ndjson,hl7,x12,csv] [--x12-one-file] [--check]
                          writes a population's files into a new folder (and with --check, checks them), and exits.
+                         A format can be narrowed to some of its file types: --formats fhir,x12:834,837P writes the
+                         FHIR bundles and only the X12 834 and 837P files (hl7:adt, ncpdp:requests, cda:progress-note,
+                         csv:patients+claims, …). X12 is a file per transaction and payer (x12/834-SYNBP1.x12);
+                         --x12-one-file writes one per transaction (x12/834.x12), every payer's interchange in it.
         """;
 
     /// <summary>The network door's port unless another is given.</summary>

@@ -22,31 +22,31 @@ public sealed partial class X12Writer(Population population)
     private readonly DateTime _now = population.AsOf.Date.AddHours(18);
     private int _isa;
 
-    public IEnumerable<X12File> All(IEnumerable<PatientRecord>? patients = null)
+    /// <summary>Every transaction for every payer, or only those <paramref name="want"/> takes (by file name: 837P, 278-request…), building no others.</summary>
+    public IEnumerable<X12File> All(IEnumerable<PatientRecord>? patients = null, Func<string, bool>? want = null)
     {
         var chosen = (patients ?? population.Patients).ToList();
+        bool W(string name) => want?.Invoke(name) ?? true;
+        IEnumerable<X12File> Pair((X12File, X12File)? pair, string first, string second)
+        {
+            if (pair is not { } both) yield break;
+            var (q, a) = both;
+            if (W(first)) yield return q;
+            if (W(second)) yield return a;
+        }
         foreach (var payer in population.Providers.MedicalPayers)
         {
-            if (Claims837(payer, chosen) is { } claims) yield return claims;
-            if (Claims837I(payer, chosen) is { } facility) yield return facility;
-            if (Acknowledgments(payer, chosen) is { } ack) yield return ack;
-            if (Remittance835(payer, chosen) is { } remit) yield return remit;
-            if (Eligibility(payer, chosen) is (X12File q, X12File a))
-            {
-                yield return q;
-                yield return a;
-            }
-            if (StatusInquiry(payer, chosen) is (X12File sq, X12File sa))
-            {
-                yield return sq;
-                yield return sa;
-            }
-            if (Authorizations(payer, chosen) is (X12File aq, X12File aa))
-            {
-                yield return aq;
-                yield return aa;
-            }
-            if (Enrollment(payer, chosen) is { } enrolment) yield return enrolment;
+            if (W("837P") && Claims837(payer, chosen) is { } claims) yield return claims;
+            if (W("837I") && Claims837I(payer, chosen) is { } facility) yield return facility;
+            if (W("277CA") && Acknowledgments(payer, chosen) is { } ack) yield return ack;
+            if (W("835") && Remittance835(payer, chosen) is { } remit) yield return remit;
+            if (W("270") || W("271"))
+                foreach (var f in Pair(Eligibility(payer, chosen), "270", "271")) yield return f;
+            if (W("276") || W("277"))
+                foreach (var f in Pair(StatusInquiry(payer, chosen), "276", "277")) yield return f;
+            if (W("278-request") || W("278-response"))
+                foreach (var f in Pair(Authorizations(payer, chosen), "278-request", "278-response")) yield return f;
+            if (W("834") && Enrollment(payer, chosen) is { } enrolment) yield return enrolment;
         }
     }
 

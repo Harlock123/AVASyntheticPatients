@@ -9,10 +9,15 @@ namespace AVASyntheticPatients.Tests;
 /// <summary>The headless Avalonia app the window and agent tests run on: one for the whole run, with Skia so frames can be captured.</summary>
 public static class HeadlessApp
 {
-    public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>()
+    public static AppBuilder BuildAvaloniaApp()
+    {
+        // The tests' "computer" doesn't say whether it's light or dark, so System means Dark, whatever this machine is set to.
+        AppTheme.SystemPrefersDark = () => null;
+        return AppBuilder.Configure<App>()
         .UseSkia()
         .WithInterFont()
         .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
+    }
 
     /// <summary>Runs <paramref name="action"/> on the headless UI thread.</summary>
     public static void Run(Action action) =>
@@ -39,6 +44,47 @@ public static class Pop
         }
     }
 
-    /// <summary>A new empty folder for a test to write in.</summary>
-    public static string Folder() => Directory.CreateTempSubdirectory("synthetic-test-").FullName;
+    /// <summary>A new empty folder for a test to write in, inside this run's folder (deleted when the run ends).</summary>
+    public static string Folder() => TestFolders.New("t-");
+}
+
+/// <summary>
+/// Every folder the tests write in is inside one per run, /tmp/avasyntheticpatients-tests-{process}, deleted when the
+/// run ends. A run that was killed leaves its folder; the next run deletes any whose process has gone.
+/// </summary>
+public static class TestFolders
+{
+    private const string Prefix = "avasyntheticpatients-tests-";
+
+    public static readonly string Run = Start();
+
+    private static string Start()
+    {
+        foreach (var old in Directory.EnumerateDirectories(Path.GetTempPath(), Prefix + "*"))
+            if (!int.TryParse(Path.GetFileName(old)[Prefix.Length..], out var pid) || !Alive(pid)) Delete(old);
+        var run = Path.Combine(Path.GetTempPath(), Prefix + Environment.ProcessId);
+        Directory.CreateDirectory(run);
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => Delete(run);
+        return run;
+    }
+
+    /// <summary>A new empty folder inside this run's.</summary>
+    public static string New(string prefix) => Directory.CreateDirectory(Path.Combine(Run, prefix + Guid.NewGuid().ToString("N")[..10])).FullName;
+
+    private static bool Alive(int pid)
+    {
+        try
+        {
+            using var p = System.Diagnostics.Process.GetProcessById(pid);
+            return !p.HasExited;
+        }
+        catch (ArgumentException) { return false; }
+        catch (InvalidOperationException) { return false; }
+    }
+
+    private static void Delete(string folder)
+    {
+        try { Directory.Delete(folder, recursive: true); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
 }

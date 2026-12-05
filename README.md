@@ -103,9 +103,27 @@ Then:
   insurance, visits, events (births, heart attacks, strokes, fractures, cancers, deaths), records, claims, denials by
   reason, prescriptions filled, and money charged, allowed, paid and left to patients.
 
+**Choosing what to write.** All and None beside the WRITE heading tick or clear everything. A format with file types
+inside it (HL7, X12, NCPDP, C-CDA, CSV) has an arrow that opens a checkbox for each: tick just the 834 and 837P to
+write only those X12 files. The format's box shows a dash when some of its types are ticked, and a count such as
+"2 of 11" shows the choice while it's closed. The choice is remembered from one run to the next.
+
+**X12 files** come one per transaction and payer (`x12/834-SYNBP1.x12`), as trading partners exchange them: each is an
+interchange whose envelope (ISA/GS) is addressed to that payer, so a plan only gets its own members and claims. The
+name is the transaction and the payer's ID (SYNBP1 Bluepine, SYNHS1 Harborstone, SYNNV1 Northvale, SYNMC1 Medicaid,
+SYNMB1 Medicare; "SYN" marks them made up). Tick **One file per transaction** under X12 for `x12/834.x12` instead,
+holding every payer's interchange one after another, each still addressed to its own payer; the checks check each
+interchange in it.
+
 **Write Files…** (Ctrl+S) writes the ticked formats into a new folder (`synthetic-seed2026-250`) inside the one you
 choose, with `manifest.json` holding the settings that make them again. It never writes into a folder that has
 anything in it. File › Save Settings keeps the settings; Open Settings makes the same people again.
+
+**Themes.** View › Theme has **System** (the default: light or dark as your computer is set, changing when it does,
+and dark where the computer doesn't say), then Dark, Nord, Dracula, Solarized Dark, Monokai, Gruvbox Dark, One Dark,
+Tokyo Night, Catppuccin Mocha and High Contrast Dark, then Light, Solarized Light, Gruvbox Light, Catppuccin Latte,
+Sepia and High Contrast Light. The whole window follows, graphs, the Output view and the AI Chat included, and the
+choice is remembered. Every palette's text is tested for contrast against its backgrounds (WCAG: 7:1 for text).
 
 ![The Population tab: 250 made-up patients with their ages, MRNs, insurance and active problems](Screenshots/population.png)
 
@@ -274,7 +292,10 @@ AVASyntheticPatients --generate out/ --seed 2026 --patients 500 --as-of 2026-11-
 `--generate FOLDER` makes the population, checks it with `--check` (and writes nothing, exiting 1, if anything isn't
 sound), writes the files into the new folder and exits: for build pipelines and test fixtures. It takes
 `--seed --patients --min-age --max-age --as-of --years --state --medicaid-share --uninsured-share --denial-rate
---illness --formats`.
+--illness --formats`. A format can be narrowed to some of its file types: `--formats fhir,x12:834,837P` writes the FHIR
+bundles and only the X12 834 and 837P files (`hl7:adt`, `ncpdp:requests`, `cda:progress-note`, `csv:patients+claims`…).
+The agents' `write_files` and `check_output` take the same names. `--x12-one-file` (and `write_files`' `x12_one_file`)
+writes X12 as one file per transaction.
 
 ## AI: the chat and agents
 

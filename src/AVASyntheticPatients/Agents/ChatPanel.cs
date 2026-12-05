@@ -75,7 +75,7 @@ public sealed class ChatPanel : DockPanel
     private readonly StackPanel _timelineList = new() { Spacing = 4, Margin = new Thickness(6) };
     private readonly Border _timeline;
     private readonly Border _readOnlyBar;
-    private readonly TextBlock _readOnlyText = new() { TextWrapping = TextWrapping.Wrap, Foreground = ChatLook.Text, FontSize = 12 };
+    private readonly TextBlock _readOnlyText = new() { TextWrapping = TextWrapping.Wrap, Foreground = Look.HighlightText, FontSize = 12 };
 
     /// <summary>
     /// The saved conversations (the app gives it the chats folder in its settings folder; null, as in tests unless they
@@ -323,7 +323,7 @@ public sealed class ChatPanel : DockPanel
         readOnlyNew.HorizontalAlignment = HorizontalAlignment.Left;
         _readOnlyBar = new Border
         {
-            Background = new SolidColorBrush(Color.FromRgb(96, 80, 48)), Padding = new Thickness(8, 5), IsVisible = false,
+            Background = Look.Highlight, Padding = new Thickness(8, 5), IsVisible = false,
             Child = new StackPanel { Spacing = 4, Children = { _readOnlyText, readOnlyNew } },
         };
         SetDock(_readOnlyBar, Dock.Bottom);
@@ -1069,7 +1069,7 @@ public sealed class ChatPanel : DockPanel
         {
             line.Text = (details.IsVisible ? "▾ " : "▸ ") + t.Line
                 + (t.Running && t.Progress is { } done ? $"  {done:P0}{(t.ProgressText != null ? $" · {t.ProgressText}" : "")}" : "");
-            line.Foreground = t.IsError ? new SolidColorBrush(Color.FromRgb(255, 150, 140)) : t.Running ? ChatLook.Text : ChatLook.Done;
+            line.Foreground = t.IsError ? Look.Error : t.Running ? ChatLook.Text : ChatLook.Done;
             ToolTip.SetTip(toggle, t.Running ? "Running…" : "Show the input and result");
             thumbs.Children.Clear();
             foreach (var image in t.Images) if (Picture(image, 150) is { } p) thumbs.Children.Add(p);
@@ -1127,7 +1127,7 @@ public sealed class ChatPanel : DockPanel
         var text = new TextBlock
         {
             Text = n.Text, TextWrapping = TextWrapping.Wrap, FontSize = 12, FontStyle = n.Kind == NoticeKind.Info ? FontStyle.Italic : FontStyle.Normal,
-            Foreground = n.Kind == NoticeKind.Error ? new SolidColorBrush(Color.FromRgb(255, 150, 140)) : ChatLook.Text,
+            Foreground = n.Kind == NoticeKind.Error ? Look.Error : ChatLook.Text,
         };
         var panel = new StackPanel { Spacing = 4, Children = { text } };
         if (n.CanRetry)
@@ -1173,10 +1173,10 @@ public sealed class ChatPanel : DockPanel
     /// <summary>A question for the person (an agent would remove most of a layer): Go Ahead or Don't.</summary>
     private Control ConfirmView(ConfirmEntry c)
     {
-        var text = new TextBlock { Text = c.Question, TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = ChatLook.TextDark };
+        var text = new TextBlock { Text = c.Question, TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = Look.HighlightText };
         var yes = ChatLook.MakeButton("Go Ahead", () => c.Choose(true), "Let the change be made");
         var no = ChatLook.MakeButton("Don't", () => c.Choose(false), "Refuse it: nothing changes, and the model is told you said no");
-        var answer = new TextBlock { FontSize = 11, FontStyle = FontStyle.Italic, Foreground = ChatLook.TextDark };
+        var answer = new TextBlock { FontSize = 11, FontStyle = FontStyle.Italic, Foreground = Look.HighlightText };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { yes, no } };
         void Show()
         {
@@ -1186,7 +1186,7 @@ public sealed class ChatPanel : DockPanel
         }
         c.Changed += Show;
         Show();
-        return Bubble(new StackPanel { Spacing = 4, Children = { text, buttons, answer } }, new SolidColorBrush(Color.FromRgb(240, 200, 120)), new Thickness(0));
+        return Bubble(new StackPanel { Spacing = 4, Children = { text, buttons, answer } }, Look.Highlight, new Thickness(0));
     }
 
     private void UndoReply(ReplyUndoEntry r)
@@ -1269,7 +1269,7 @@ public sealed record ChatWording(string App, string Verb, string Examples, strin
     public string Placeholder(string who) => $"Ask {who} to {Verb}… (Enter sends)";
 }
 
-/// <summary>The chat panel's colours and controls, in the AVA apps' dark look.</summary>
+/// <summary>The chat panel's colours and controls, in the window's theme.</summary>
 internal static class ChatLook
 {
     // Brushes the panel is drawn with: changed in place if the theme turns light or dark (Follow).
@@ -1280,21 +1280,20 @@ internal static class ChatLook
     public static readonly SolidColorBrush Text = new();
     public static readonly SolidColorBrush TextDark = new();
 
-    static ChatLook() => Follow(Avalonia.Styling.ThemeVariant.Light);
+    static ChatLook() => Follow(null);
 
-    /// <summary>Recolours the panel for the theme the window is showing.</summary>
+    /// <summary>Recolours the panel from the window's theme (<see cref="Look"/>, which <see cref="AppTheme"/> sets).</summary>
     public static void Follow(Avalonia.Styling.ThemeVariant? theme)
     {
-        var dark = theme == Avalonia.Styling.ThemeVariant.Dark;
-        Panel.Color = dark ? Color.Parse("#2B2B2E") : Color.Parse("#F3F3F3");
-        PanelDark.Color = dark ? Color.Parse("#1F1F22") : Color.Parse("#FFFFFF");
-        Button.Color = dark ? Color.Parse("#3A3A3F") : Color.Parse("#E4E4E7");
-        Text.Color = dark ? Color.Parse("#E6E6E6") : Color.Parse("#1C1C1C");
+        Panel.Color = Look.Bar.Color;
+        PanelDark.Color = Look.Sheet.Color;
+        Button.Color = Palette.Mix(Look.Border.Color, Look.Bar.Color, 0.35);
+        Text.Color = Look.Text.Color;
         TextDark.Color = Text.Color;
     }
 
     /// <summary>A tool call that finished.</summary>
-    public static readonly IBrush Done = new SolidColorBrush(Color.Parse("#8CC8A8"));
+    public static IBrush Done => Look.Good;
 
     public static readonly List<(string Id, string Label)> ChatProviders =
     [
