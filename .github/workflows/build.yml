@@ -101,6 +101,14 @@ jobs:
           merge-multiple: true
           # The builds were uploaded as their own .zip/.tar.gz files: keep them that way.
           skip-decompress: true
+      # The user guide goes out with every release, as it was committed (docs/manual/build.sh makes it).
+      - uses: actions/checkout@v7
+        with:
+          path: source
+          sparse-checkout: docs/manual/AVASyntheticPatients-User-Guide.pdf
+          sparse-checkout-cone-mode: false
+      - name: Add the user guide
+        run: cp source/docs/manual/AVASyntheticPatients-User-Guide.pdf artifacts/
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
