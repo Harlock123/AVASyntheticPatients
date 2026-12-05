@@ -8,10 +8,12 @@ public sealed record Hl7Message(DateTime When, string Type, string ControlId, Pa
 
 /// <summary>
 /// HL7 v2.5.1 feeds from a population, as an interface engine would see them: ADT (A04 for each outpatient or
-/// emergency visit, A01 and A03 for a hospital stay), ORU^R01 (each lab report with its results) and VXU^V04 (the
-/// vaccines given at a visit). Each feed is in time order across everyone; values are escaped as HL7 requires.
+/// emergency visit, A01 and A03 for a hospital stay, with next of kin), ORU^R01 (each lab report with its results),
+/// VXU^V04 (the vaccines given at a visit), SIU^S12 (each planned visit as it's booked), ORM^O01 (each lab order),
+/// DFT^P03 (each visit's charges, the practitioner's and the hospital's), RDE^O11 (each prescription) and MDM^T02 (each
+/// note, a line to an OBX). Each feed is in time order across everyone; values are escaped as HL7 requires.
 /// </summary>
-public sealed class Hl7Writer(Population population)
+public sealed partial class Hl7Writer(Population population)
 {
     private readonly Clock _clock = new(population.Settings.State);
     private const string Sender = "AVASYNTH";
@@ -21,6 +23,16 @@ public sealed class Hl7Writer(Population population)
     public IEnumerable<Hl7Message> Oru(IEnumerable<PatientRecord>? patients = null) => Ordered(patients, OruFor);
 
     public IEnumerable<Hl7Message> Vxu(IEnumerable<PatientRecord>? patients = null) => Ordered(patients, VxuFor);
+
+    public IEnumerable<Hl7Message> Siu(IEnumerable<PatientRecord>? patients = null) => Ordered(patients, SiuFor);
+
+    public IEnumerable<Hl7Message> Orm(IEnumerable<PatientRecord>? patients = null) => Ordered(patients, OrmFor);
+
+    public IEnumerable<Hl7Message> Dft(IEnumerable<PatientRecord>? patients = null) => Ordered(patients, DftFor);
+
+    public IEnumerable<Hl7Message> Rde(IEnumerable<PatientRecord>? patients = null) => Ordered(patients, RdeFor);
+
+    public IEnumerable<Hl7Message> Mdm(IEnumerable<PatientRecord>? patients = null) => Ordered(patients, MdmFor);
 
     /// <summary>A feed's messages as a file: each message's segments end in CR, and a line break separates messages.</summary>
     public static string File(IEnumerable<Hl7Message> messages) => string.Concat(messages.Select(m => m.Text + "\n"));
@@ -56,7 +68,8 @@ public sealed class Hl7Writer(Population population)
         var b = new Builder();
         b.Msh(_clock.Hl7(when), e.Organization, $"ADT^{evn}^ADT_A01", id);
         b.Seg("EVN", (1, evn), (2, _clock.Hl7(when)));
-        Pid(b, p);
+        Pid(b, p, when);
+        Nk1(b, p);
         Pv1(b, e, discharged);
         var i = 0;
         foreach (var d in e.Diagnoses)
@@ -75,7 +88,7 @@ public sealed class Hl7Writer(Population population)
         var e = r.Encounter;
         var b = new Builder();
         b.Msh(_clock.Hl7(r.When.AddHours(3)), e.Organization, "ORU^R01^ORU_R01", id);
-        Pid(b, p);
+        Pid(b, p, r.When);
         Pv1(b, e, discharged: false);
         var orderer = Xcn(e.Practitioner);
         b.Seg("ORC", (1, "RE"), (2, $"{r.OrderNumber}^{Sender}"), (3, $"{r.OrderNumber}^LAB"), (5, "CM"), (9, _clock.Hl7(r.When)), (12, orderer));
@@ -100,7 +113,7 @@ public sealed class Hl7Writer(Population population)
     {
         var b = new Builder();
         b.Msh(_clock.Hl7(given[^1].When), e.Organization, "VXU^V04^VXU_V04", id);
-        Pid(b, p);
+        Pid(b, p, given[^1].When);
         foreach (var i in given)
         {
             b.Seg("ORC", (1, "RE"), (3, $"{i.Id[..8].ToUpperInvariant()}^{Sender}"), (12, Xcn(e.Practitioner)));
@@ -114,10 +127,12 @@ public sealed class Hl7Writer(Population population)
 
     // ───────────────────────────── shared segments ─────────────────────────────
 
-    private void Pid(Builder b, PatientRecord rec)
+    private void Pid(Builder b, PatientRecord rec, DateTime when)
     {
         var p = rec.Person;
         var digits = new string(p.Phone.Where(char.IsAsciiDigit).ToArray());
+        var dead = p.Deceased is { } died && died <= when.AddMinutes(1);
+        var phone = $"^PRN^PH^^^{digits[..3]}^{digits[3..]}" + (p.Email.Length > 0 ? $"~^NET^Internet^{E(p.Email)}" : "");
         b.Seg("PID",
             (1, "1"),
             (3, $"{p.Mrn}^^^{Sender}^MR"),
@@ -126,24 +141,47 @@ public sealed class Hl7Writer(Population population)
             (8, p.Sex == Sex.Female ? "F" : "M"),
             (10, $"{p.Race.Value}^{E(p.Race.Display)}^CDCREC"),
             (11, $"{E(p.Address.Line)}^^{E(p.Address.City)}^{p.Address.State}^{p.Address.Zip}^USA^H"),
-            (13, $"^PRN^PH^^^{digits[..3]}^{digits[3..]}~^NET^Internet^{E(p.Email)}"),
+            (13, phone),
             (15, p.Language == "es" ? "spa^Spanish^ISO6392" : "eng^English^ISO6392"),
             (16, $"{p.MaritalStatus}^{p.MaritalStatus switch { "M" => "Married", "S" => "Single", "D" => "Divorced", "W" => "Widowed", _ => "Unknown" }}^HL70002"),
             (19, p.Ssn.Replace("-", "", StringComparison.Ordinal)),
-            (22, $"{p.Ethnicity.Value}^{E(p.Ethnicity.Display)}^CDCREC"));
+            (22, $"{p.Ethnicity.Value}^{E(p.Ethnicity.Display)}^CDCREC"),
+            (29, dead ? _clock.Hl7(p.Deceased!.Value) : ""), (30, dead ? "Y" : ""));
+    }
+
+    /// <summary>The patient's household as next of kin: parents for a child, a spouse or partner, children.</summary>
+    private static void Nk1(Builder b, PatientRecord rec)
+    {
+        var p = rec.Person;
+        var me = p.Member;
+        var i = 0;
+        foreach (var m in p.Household.Members.Where(m => m.Index != me.Index))
+        {
+            var relation = (me.IsChild, m.IsChild) switch
+            {
+                (true, false) => m.Sex == Sex.Female ? "MTH^Mother^HL70063" : "FTH^Father^HL70063",
+                (true, true) => "SIB^Sibling^HL70063",
+                (false, true) => "CHD^Child^HL70063",
+                _ => "SPO^Spouse^HL70063",
+            };
+            var digits = new string(p.Phone.Where(char.IsAsciiDigit).ToArray());
+            b.Seg("NK1", (1, N(++i)), (2, $"{E(m.Family)}^{E(m.Given)}^{E(m.Middle)}"), (3, relation),
+                (4, $"{E(p.Address.Line)}^^{E(p.Address.City)}^{p.Address.State}^{p.Address.Zip}^USA^H"), (5, $"^PRN^PH^^^{digits[..3]}^{digits[3..]}"));
+        }
     }
 
     private void Pv1(Builder b, Encounter e, bool discharged)
     {
         var cls = e.Kind switch { EncounterKind.Emergency => "E", EncounterKind.Inpatient => "I", _ => "O" };
+        var service = e.IsInpatient ? e.Drg?.Value switch { "807" => "OBS", "795" => "NUR", "522" => "ORT", "066" => "NEU", "322" => "CAR", _ => "SUR" } : e.Kind == EncounterKind.Emergency ? "EM" : "OUT";
         var fields = new List<(int, string)>
         {
             (1, "1"), (2, cls), (3, e.IsInpatient ? $"CARD^{e.Start.Day % 20 + 101}^1^{E(e.Organization.Name)}" : $"^^^{E(e.Organization.Name)}"),
-            (4, e.IsInpatient ? "E" : "R"), (7, Xcn(e.Practitioner)), (10, e.IsInpatient ? "MED" : e.Kind == EncounterKind.Emergency ? "EM" : "OUT"),
+            (4, e.IsInpatient ? e.AdmitType switch { "3" => "C", "4" => "N", _ => "E" } : "R"), (7, Xcn(e.Practitioner)), (10, service),
             (18, cls), (19, $"{e.VisitNumber}^^^{Sender}^VN"), (20, e.Coverage == null ? "SP" : e.Coverage.Payer.Kind switch { PayerKind.Medicare => "MCR", PayerKind.Medicaid => "MCD", _ => "COM" }),
             (44, _clock.Hl7(e.Start)),
         };
-        if (discharged) fields.AddRange([(36, "01"), (45, _clock.Hl7(e.End))]);
+        if (discharged) fields.AddRange([(36, e.DischargeStatus), (45, _clock.Hl7(e.End))]);
         b.Seg("PV1", [.. fields]);
     }
 
@@ -154,7 +192,9 @@ public sealed class Hl7Writer(Population population)
         b.Seg("IN1", (1, "1"), (2, $"{E(c.Payer.PayerId)}^{E(c.Plan)}"), (3, $"{E(c.Payer.PayerId)}^^^{Sender}"), (4, E(c.Payer.Name)),
             (5, $"{E(a.Line)}^^{E(a.City)}^{a.State}^{a.Zip}"), (8, c.Group ?? ""), (12, Clock.Hl7Date(c.Start)), (13, c.End is { } end ? Clock.Hl7Date(end) : ""),
             (15, c.Payer.Kind switch { PayerKind.Medicare => "MC", PayerKind.Medicaid => "MD", _ => "HM" }),
-            (16, $"{E(p.Family)}^{E(p.Given)}^{E(p.Middle)}"), (17, "SEL^Self^HL70063"), (18, Clock.Hl7Date(p.BirthDate)), (36, E(c.MemberId)));
+            (16, c.Subscriber is { } s ? $"{E(s.Family)}^{E(s.Given)}^{E(s.Middle)}" : $"{E(p.Family)}^{E(p.Given)}^{E(p.Middle)}"),
+            (17, c.Relationship switch { "spouse" => "SPO^Spouse^HL70063", "child" => "CHD^Child^HL70063", _ => "SEL^Self^HL70063" }),
+            (18, Clock.Hl7Date(c.Subscriber?.BirthDate ?? p.BirthDate)), (36, E(c.MemberId)));
     }
 
     private static string Xcn(Practitioner d) => $"{d.Npi}^{E(d.Family)}^{E(d.Given)}^^^Dr^^^NPI^L^^^NPI";

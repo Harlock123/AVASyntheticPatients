@@ -57,10 +57,10 @@ public sealed partial class PatientTools(IExplorerHost host)
                 {
                     ["key"] = k.Key, ["snomed"] = $"{k.Snomed.Value} {k.Snomed.Display}", ["icd10"] = $"{k.Icd10.Value} {k.Icd10.Display}", ["chronic"] = k.Chronic,
                 }).ToArray()),
-                ["life"] = "Each person is lived month by month: wellness visits on the pediatric schedule then yearly, CDC childhood and adult vaccines and a flu shot most seasons, chronic conditions starting by age and risk (obesity, smoking) and followed up with labs that move with treatment (HbA1c falls on metformin, blood pressure on lisinopril, LDL on atorvastatin), colds, strep, ear infections and sprains, heart attacks with an ED visit, catheterization and stent, and pregnancies with prenatal visits and a delivery. Insurance changes (a new plan, a lapse, Medicare at 65) and drives claims, payments, deductibles, copays and denials.",
+                ["life"] = "People live in households (singles, couples, families, single parents, older people) that share an address, a family name, means and an employer's plan with a subscriber and dependents; a household's children are born to its mother, so her delivery and the baby's newborn stay match. Each person is lived month by month: wellness visits on the pediatric schedule then yearly, CDC childhood and adult vaccines and a flu shot most seasons, chronic conditions starting by age and risk (obesity, smoking, food insecurity) and followed up with labs that move with treatment (HbA1c falls on metformin, blood pressure on lisinopril, LDL on atorvastatin), anxiety and depression with screening scores, alcohol use found by AUDIT-C, opioid dependence treated with buprenorphine, cancers of the breast, colon and prostate found by mammograms, colonoscopies and PSA tests (or symptoms, later) and treated with surgery, Alzheimer's disease, colds, strep, ear infections, sprains and broken wrists, heart attacks, strokes and broken hips with emergency visits and hospital stays, and pregnancies. Social needs (food, housing, transport) are screened for and change care. People die at rates that rise with age and illness, and nothing happens after. Insurance changes (a new plan, a lapse, Medicare and Part D at 65) and drives claims (the practitioner's and the hospital's, stays paid by DRG), prior authorizations, payments, deductibles, copays and denials; prescriptions are filled at a pharmacy and billed to the drug plan. Every visit has a note.",
                 ["formats"] = new JsonObject(Output.Formats.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)kv.Value))),
                 ["patient_views"] = new JsonArray(Output.Views.Select(v => (JsonNode)v).ToArray()),
-                ["code_systems"] = "SNOMED CT and ICD-10-CM (conditions), LOINC (labs, vital signs, surveys), RxNorm (drugs), CVX (vaccines), CPT/HCPCS numbers (claims), X12 CARCs (denials), NUCC taxonomy, CDC race and ethnicity.",
+                ["code_systems"] = "SNOMED CT and ICD-10-CM (conditions), ICD-10-PCS (hospital procedures), MS-DRG v42.1, LOINC (labs, vital signs, surveys, social needs, notes), RxNorm and NDC (drugs), CVX (vaccines), CPT/HCPCS numbers and UB-04 revenue codes (claims), X12 CARCs (denials), NCPDP reject codes, NUCC taxonomy, CDC race and ethnicity. FHIR resources claim US Core 6.1 and CARIN Blue Button 2.0 profiles; C-CDA documents are R2.1.",
                 ["made_up"] = "Every person, identifier, address and record is made up: names are common ones, towns and streets invented, phones in 555-0100 to 555-0199, Social Security numbers start with 9 (never issued), NPIs have valid check digits but belong to no one.",
             };
         }, cancel);
@@ -110,7 +110,7 @@ public sealed partial class PatientTools(IExplorerHost host)
     }
 
     [McpServerTool(Name = "summarize_population", ReadOnly = true, Idempotent = true, Destructive = false, OpenWorld = false)]
-    [Description("The current population's statistics: its settings, ages, sexes, each chronic condition's prevalence (all, and among adults, to compare with US rates), insurance, visits by kind, results, drugs, vaccines, heart attacks, births, claims by status, denials by reason, and what was charged, allowed, paid and left to patients.")]
+    [Description("The current population's statistics: its settings, ages, sexes, households, deaths, each long-term condition's prevalence (all, and among adults, to compare with US rates), social needs found, insurance, visits by kind, results, drugs, vaccines, events (births, heart attacks, strokes, fractures, cancers), notes, claims by status (and the hospital's), denials by reason, prior authorizations, prescriptions filled, and what was charged, allowed, paid and left to patients.")]
     public Task<string> SummarizePopulation(CancellationToken cancel = default) => Answer("summarized the population", Stats, cancel);
 
     private static JsonObject Stats(Population population)
@@ -122,22 +122,31 @@ public sealed partial class PatientTools(IExplorerHost host)
             ["settings"] = JsonSerializer.SerializeToNode(population.Settings),
             ["patients"] = st.Patients,
             ["female"] = st.Female,
+            ["households"] = st.Households,
+            ["deaths"] = st.Deaths,
             ["ages"] = new JsonObject(st.Ages.Select(a => KeyValuePair.Create(a.Band, (JsonNode?)a.Count))),
             ["conditions"] = new JsonArray(st.Conditions.Select(c => (JsonNode)new JsonObject
             {
                 ["condition"] = c.Condition.Key, ["active"] = c.Active, ["adults_with_it"] = c.AdultsWithIt, ["adult_prevalence"] = Math.Round(c.AdultShare * 100, 1) + "%",
             }).ToArray()),
+            ["social_needs"] = new JsonObject(st.SocialNeeds.Select(n => KeyValuePair.Create(n.Need.Key, (JsonNode?)n.Count))),
             ["insurance_today"] = new JsonObject(st.Payers.Select(p => KeyValuePair.Create(p.Payer, (JsonNode?)p.Count))),
             ["visits"] = new JsonObject(st.Encounters.Select(e => KeyValuePair.Create(e.Kind.ToString().ToLowerInvariant(), (JsonNode?)e.Count))),
             ["observations"] = st.Observations,
             ["medications"] = st.Medications,
             ["immunizations"] = st.Immunizations,
-            ["heart_attacks"] = st.HeartAttacks,
-            ["births"] = st.Births,
+            ["events"] = new JsonObject(st.Events.Select(e => KeyValuePair.Create(e.Event.ToLowerInvariant().Replace(' ', '_'), (JsonNode?)e.Count))),
+            ["notes"] = st.Notes,
             ["claims"] = new JsonObject(st.Claims.Select(c => KeyValuePair.Create(c.Status.ToString().ToLowerInvariant(), (JsonNode?)c.Count))),
+            ["hospital_claims"] = st.HospitalClaims,
+            ["prior_authorizations"] = st.Authorizations,
+            ["prescriptions_filled"] = new JsonObject(st.Fills.Select(f => KeyValuePair.Create(f.Status, (JsonNode?)f.Count))),
             ["denials"] = new JsonObject(st.Denials.Select(d => KeyValuePair.Create(d.Reason, (JsonNode?)d.Count))),
             ["lines_denied_on_paid_claims"] = st.LinesDenied,
-            ["money"] = new JsonObject { ["charged"] = Money(st.Charged), ["allowed"] = Money(st.Allowed), ["paid"] = Money(st.Paid), ["patients_owe"] = Money(st.PatientOwes) },
+            ["money"] = new JsonObject
+            {
+                ["charged"] = Money(st.Charged), ["allowed"] = Money(st.Allowed), ["paid"] = Money(st.Paid), ["patients_owe"] = Money(st.PatientOwes), ["drug_plans_paid"] = Money(st.PharmacyPaid),
+            },
         };
     }
 
@@ -153,6 +162,7 @@ public sealed partial class PatientTools(IExplorerHost host)
         [Description("female or male. Optional.")] string? sex = null,
         [Description("Only patients with a claim in this state: denied, pending or paid. Optional.")] string? claim = null,
         [Description("Only patients with a hospital stay. Optional.")] bool? inpatient = null,
+        [Description("Only patients who died (true), or who are alive (false). Optional.")] bool? deceased = null,
         [Description("How many to list at most. Default 50.")] int limit = 50,
         CancellationToken cancel = default) =>
         Answer("listed patients", population =>
@@ -191,6 +201,7 @@ public sealed partial class PatientTools(IExplorerHost host)
                 found = found.Where(p => p.Claims.Any(c => c.Status == status));
             }
             if (inpatient == true) found = found.Where(p => p.Encounters.Any(e => e.IsInpatient));
+            if (deceased is { } dead) found = found.Where(p => (p.Person.Deceased != null) == dead);
             var list = found.ToList();
             return new JsonObject
             {
@@ -206,14 +217,14 @@ public sealed partial class PatientTools(IExplorerHost host)
         ["age"] = p.Person.AgeOn(population.Settings.AsOf),
         ["sex"] = p.Person.Sex.ToString().ToLowerInvariant(),
         ["mrn"] = p.Person.Mrn,
-        ["insurance"] = p.CoverageOn(population.Settings.AsOf)?.Payer.Name ?? "uninsured",
+        ["insurance"] = p.Person.Deceased is { } died ? $"died {died:yyyy-MM-dd}" : p.CoverageOn(population.Settings.AsOf)?.Payer.Name ?? "uninsured",
         ["problems"] = new JsonArray(p.ActiveProblems(population.AsOf).Select(c => (JsonNode)c.Snomed.Display).ToArray()),
         ["visits"] = p.Encounters.Count,
         ["claims"] = p.Claims.Count,
     };
 
     [McpServerTool(Name = "get_patient", ReadOnly = true, Idempotent = true, Destructive = false, OpenWorld = false)]
-    [Description("One patient's record: who they are, their insurance over time, problems (active and past), drugs, allergies, vaccines, their latest results and how each test has moved, their most recent visits, and their claims with what was paid or why it was denied.")]
+    [Description("One patient's record: who they are and their household, their insurance over time (and whose plan it is), problems (active and past) and social needs, drugs, allergies, vaccines, their latest results and how each test has moved, their most recent visits, prior authorizations, prescriptions filled, and their claims (the practitioner's and the hospital's) with what was paid or why it was denied.")]
     public Task<string> GetPatient(
         [Description(PatientHelp)] int patient,
         [Description("How many of the latest visits and claims to list. Default 10.")] int recent = 10,
@@ -233,8 +244,15 @@ public sealed partial class PatientTools(IExplorerHost host)
             o["ethnicity"] = person.Ethnicity.Display;
             o["smoking"] = p.SmokingStatus.Display;
             o["pcp"] = $"Dr. {p.Pcp.Name} ({p.Pcp.Specialty}), {p.Clinic.Name}";
-            o["coverages"] = new JsonArray(p.Coverages.Select(c => (JsonNode)$"{c.Payer.Name} {c.Plan}, member {c.MemberId}, {c.Start:yyyy-MM-dd} to {(c.End is { } e ? e.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "now")}").ToArray());
-            o["conditions"] = new JsonArray(p.Conditions.Where(c => c.Chronic || c.ActiveOn(asOf) || c.Snomed == Codes.HeartAttack.Snomed || c.Snomed == Codes.Pregnancy.Snomed)
+            if (person.Deceased is { } died) o["died"] = died.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+            var h = person.Household;
+            o["household"] = new JsonObject
+            {
+                ["kind"] = h.Kind, ["income"] = h.Income.ToString().ToLowerInvariant(),
+                ["members"] = new JsonArray(h.Members.Select(m => (JsonNode)$"{m.Name}, {m.Role}, born {m.BirthDate:yyyy-MM-dd}{(m.Index == person.MemberIndex ? " (this patient)" : m.Number is { } n && n <= population.Patients.Count ? $" (patient {n})" : "")}").ToArray()),
+            };
+            o["coverages"] = new JsonArray(p.Coverages.Select(c => (JsonNode)$"{c.Payer.Name} {c.Plan}, member {c.MemberId}{(c.Subscriber is { } s ? $" ({c.Relationship} of {s.Name}, subscriber {c.SubscriberId})" : "")}, {c.Start:yyyy-MM-dd} to {(c.End is { } e ? e.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "now")}").ToArray());
+            o["conditions"] = new JsonArray(p.Conditions.Where(c => c.Chronic || c.ActiveOn(asOf) || Codes.Kind(c.Snomed) is { } k && k.Key is "nstemi" or "pregnancy" or "stroke" or "hip-fracture")
                 .Select(c => (JsonNode)$"{c.Snomed.Display} ({c.Icd10.Value}) from {T(c.Onset)}{(c.Resolved is { } r && r <= asOf ? $" to {T(r)}" : "")}").ToArray());
             o["acute_illnesses"] = p.Conditions.Count(c => !c.Chronic);
             o["medications"] = new JsonArray(p.Medications.Where(m => !m.Course || m.ActiveOn(asOf)).Select(m => (JsonNode)$"{m.Drug.Display} ({m.StatusOn(asOf)}) from {T(m.Start)}").ToArray());
@@ -253,23 +271,31 @@ public sealed partial class PatientTools(IExplorerHost host)
             {
                 ["visit"] = e.VisitNumber, ["date"] = T(e.Start), ["kind"] = e.Kind.ToString().ToLowerInvariant(), ["type"] = e.Type.Display,
                 ["diagnoses"] = string.Join(", ", e.Diagnoses.Select(d => d.Value)), ["billed"] = string.Join(", ", e.Lines.Select(l => l.Service.Value)),
+                ["hospital_billed"] = e.FacilityLines.Count == 0 ? null : string.Join(", ", e.FacilityLines.Select(l => l.Hcpcs is { } x ? $"{l.Revenue}/{x.Value}" : l.Revenue)) + (e.Drg is { } drg ? $"; DRG {drg.Value}" : ""),
                 ["where"] = e.Organization.Name, ["who"] = "Dr. " + e.Practitioner.Name,
             }).ToArray());
             o["claims"] = new JsonArray(p.Claims.TakeLast(Math.Clamp(recent, 1, 100)).Select(c => (JsonNode)new JsonObject
             {
-                ["claim"] = c.Number, ["date"] = T(c.Encounter.Start), ["payer"] = c.Coverage.Payer.Name, ["status"] = c.Status.ToString().ToLowerInvariant(),
+                ["claim"] = c.Number, ["type"] = c.Institutional ? "institutional" : "professional", ["date"] = T(c.Encounter.Start), ["payer"] = c.Coverage.Payer.Name, ["status"] = c.Status.ToString().ToLowerInvariant(),
                 ["charged"] = c.Charge, ["paid"] = c.PaidAmount, ["patient_owes"] = c.PatientResponsibility,
                 ["denied"] = c.DenialReason is { } d ? $"CO-{d} {Codes.Denials.GetValueOrDefault(d, "")}" : c.Lines.SelectMany(l => l.Adjustments).FirstOrDefault(a => a.Group == "CO" && a.Reason != Codes.Contractual) is { } a ? $"a line: CO-{a.Reason} {Codes.Denials.GetValueOrDefault(a.Reason, "")}" : null,
             }).ToArray());
-            o["totals"] = $"{p.Encounters.Count} visits, {p.Observations.Count} observations, {p.Reports.Count} lab reports, {p.Claims.Count} claims";
+            o["prior_authorizations"] = new JsonArray(p.Authorizations.Select(x => (JsonNode)$"{x.Number}: {(x.Category == "AR" ? "admission" : "service " + x.Service?.Value)} on {T(x.Encounter.Start)}, {x.Coverage.Payer.Name}, {(x.Decision == "A1" ? "certified" : x.Decision)}").ToArray());
+            var filled = p.Fills.Where(f => f.Status != "rejected").ToList();
+            o["prescriptions_filled"] = new JsonObject
+            {
+                ["fills"] = filled.Count, ["cash"] = filled.Count(f => f.Status == "cash"), ["rejected_first"] = p.Fills.Count(f => f.Status == "rejected"),
+                ["drugs"] = string.Join(", ", filled.GroupBy(f => f.Medication.Drug.Display).Select(g => $"{g.Key} ×{g.Count()}")),
+            };
+            o["totals"] = $"{p.Encounters.Count} visits, {p.Observations.Count} observations, {p.Reports.Count} lab reports, {p.Claims.Count} claims, {p.Fills.Count} pharmacy claims, {Notes.For(p, asOf).Count()} notes";
             return o;
         }, cancel);
 
     [McpServerTool(Name = "get_patient_as", ReadOnly = true, Idempotent = true, Destructive = false, OpenWorld = false)]
-    [Description("One patient as a file would hold them: fhir (a collection Bundle), fhir-transaction, ndjson, hl7-adt, hl7-oru, hl7-vxu (their messages, a segment per line), x12-837, x12-835, x12-270, x12-271 (their claims, remittances or eligibility), or csv (their rows in every table). Long ones are cut short: write_files writes them whole.")]
+    [Description("One patient as a file would hold them: fhir (a collection Bundle), fhir-transaction, ndjson; hl7-adt, hl7-oru, hl7-vxu, hl7-siu, hl7-orm, hl7-dft, hl7-rde, hl7-mdm (their messages, a segment per line); x12-837 (professional claims), x12-837i (hospital claims), x12-277ca, x12-835, x12-270, x12-271, x12-276, x12-277, x12-278, x12-834; ncpdp (pharmacy claims and responses); cda (their latest C-CDA document); notes (their notes as text); or csv (their rows in every table). Long ones are cut short: write_files writes them whole.")]
     public Task<string> GetPatientAs(
         [Description(PatientHelp)] int patient,
-        [Description("fhir, fhir-transaction, ndjson, hl7-adt, hl7-oru, hl7-vxu, x12-837, x12-835, x12-270, x12-271 or csv.")] string format,
+        [Description("One of describe_generator's patient_views: fhir, hl7-adt, hl7-mdm, x12-837, x12-837i, x12-835, x12-278, x12-834, ncpdp, cda, notes, csv and the rest.")] string format,
         CancellationToken cancel = default) =>
         Answer("read a patient's file", population =>
         {
@@ -303,7 +329,7 @@ public sealed partial class PatientTools(IExplorerHost host)
             if (reason is { Length: > 0 })
             {
                 var carc = reason.Trim().Replace("CO-", "", StringComparison.OrdinalIgnoreCase);
-                claims = claims.Where(t => t.c.Lines.Any(l => l.Adjustments.Any(a => a.Reason == carc && a.Group == "CO")));
+                claims = claims.Where(t => t.c.AllAdjustments.Any(a => a.Reason == carc && a.Group == "CO"));
             }
             if (payer is { Length: > 0 }) claims = claims.Where(t => t.c.Coverage.Payer.Name.Contains(payer.Trim(), StringComparison.OrdinalIgnoreCase));
             var list = claims.ToList();
@@ -312,26 +338,72 @@ public sealed partial class PatientTools(IExplorerHost host)
                 ["count"] = list.Count,
                 ["claims"] = new JsonArray(list.Take(Math.Clamp(limit, 1, MaxResults)).Select(t => (JsonNode)new JsonObject
                 {
-                    ["claim"] = t.c.Number, ["patient"] = t.p.Number, ["name"] = t.p.Person.Name, ["date"] = t.c.Encounter.Start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    ["claim"] = t.c.Number, ["type"] = t.c.Institutional ? "institutional" : "professional", ["patient"] = t.p.Number, ["name"] = t.p.Person.Name, ["date"] = t.c.Encounter.Start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                     ["payer"] = t.c.Coverage.Payer.Name, ["member_id"] = t.c.Coverage.MemberId, ["status"] = t.c.Status.ToString().ToLowerInvariant(),
                     ["charged"] = t.c.Charge, ["paid"] = t.c.PaidAmount, ["check"] = t.c.Status == ClaimStatus.Pending ? null : t.c.Check,
-                    ["adjustments"] = string.Join(", ", t.c.Lines.SelectMany(l => l.Adjustments).Where(a => a.Reason != Codes.Contractual).GroupBy(a => $"{a.Group}-{a.Reason}").Select(g => $"{g.Key} {g.Sum(a => a.Amount):0.00}")),
+                    ["adjustments"] = string.Join(", ", t.c.AllAdjustments.Where(a => a.Reason != Codes.Contractual).GroupBy(a => $"{a.Group}-{a.Reason}").Select(g => $"{g.Key} {g.Sum(a => a.Amount):0.00}")),
                 }).ToArray()),
             };
+        }, cancel);
+
+    // ───────────────────────────── notes ─────────────────────────────
+
+    [McpServerTool(Name = "get_note", ReadOnly = true, Idempotent = true, Destructive = false, OpenWorld = false)]
+    [Description("A patient's notes: with no visit, the list of them (visit number, date, kind, whether rewritten); with a visit number, that note's text and the facts of the visit it was written from, to rewrite it in a clinician's own words with write_note. Every visit (but a vaccine-only one) has a progress note, every hospital stay a discharge summary.")]
+    public Task<string> GetNote(
+        [Description(PatientHelp)] int patient,
+        [Description("The visit's number (V…), from this list or get_patient. Omit it to list the patient's notes.")] string? visit = null,
+        CancellationToken cancel = default) =>
+        Answer("read a note", population =>
+        {
+            var p = population.Patient(patient);
+            if (visit is not { Length: > 0 })
+                return new JsonObject
+                {
+                    ["patient"] = patient,
+                    ["notes"] = new JsonArray(Notes.For(p, population.AsOf).Select(n => (JsonNode)new JsonObject
+                    {
+                        ["visit"] = n.Encounter.VisitNumber, ["date"] = n.When.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), ["kind"] = n.Title, ["rewritten"] = n.Rewritten,
+                    }).ToArray()),
+                };
+            var note = Notes.Of(p, visit.Trim(), population.AsOf) ?? throw new ArgumentException($"Patient {patient} has no note for visit \"{visit}\" (get_note with no visit lists them).");
+            return new JsonObject
+            {
+                ["patient"] = patient, ["visit"] = note.Encounter.VisitNumber, ["kind"] = note.Title, ["author"] = "Dr. " + note.Author.Name,
+                ["date"] = note.When.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), ["rewritten"] = note.Rewritten, ["text"] = note.Text,
+            };
+        }, cancel);
+
+    [McpServerTool(Name = "write_note", ReadOnly = false, Idempotent = true, Destructive = false, OpenWorld = false)]
+    [Description("Replaces a visit's note with your own words (a fuller history, a clinician's voice), keeping to the facts get_note gives: no new diagnoses, drugs or results. The note then goes out as written in every format that carries notes (FHIR DocumentReference, HL7 MDM, C-CDA, the notes CSV). Empty text puts the generator's note back. Rewritten notes are part of the population until it's made again.")]
+    public Task<string> WriteNote(
+        [Description(PatientHelp)] int patient,
+        [Description("The visit's number (V…).")] string visit,
+        [Description("The note's new text, plain, with line breaks; or empty to put the generator's back.")] string text,
+        CancellationToken cancel = default) =>
+        Answer("wrote a note", population =>
+        {
+            var p = population.Patient(patient);
+            var key = visit.Trim();
+            if (Notes.Of(p, key, population.AsOf) == null) throw new ArgumentException($"Patient {patient} has no note for visit \"{visit}\" (get_note with no visit lists them).");
+            if (string.IsNullOrWhiteSpace(text)) p.NoteTexts.Remove(key);
+            else if (text.Length > 20_000) throw new ArgumentException("A note is at most 20,000 characters.");
+            else p.NoteTexts[key] = text.Replace("\r\n", "\n", StringComparison.Ordinal).Trim();
+            return new JsonObject { ["patient"] = patient, ["visit"] = key, ["rewritten"] = p.NoteTexts.ContainsKey(key), ["length"] = p.NoteTexts.GetValueOrDefault(key)?.Length ?? 0 };
         }, cancel);
 
     // ───────────────────────────── checks and files ─────────────────────────────
 
     [McpServerTool(Name = "check_output", ReadOnly = true, Idempotent = true, Destructive = false, OpenWorld = false)]
-    [Description("Makes the files for the current population (or some patients) without writing them, and checks them: FHIR against the R4 definitions and invariants, HL7 v2 structure and values, X12 envelopes, counts, HL hierarchy, NPIs and money (837 claims add up; every 835 balances). Returns each file with its findings; none means it's sound.")]
+    [Description("Makes the files for the current population (or some patients) without writing them, and checks them: FHIR against the R4 definitions and invariants, HL7 v2 structure and values (every message type), X12 envelopes, counts, HL hierarchy, NPIs and money (837P and 837I claims add up; every 835 balances, by line or, for a DRG-paid stay, by claim; 834 members are complete; 277CA totals agree), NCPDP transmissions (header, NPIs, NDCs, pricing that adds up) and C-CDA documents (header, templates, required sections). Returns each file with its findings; none means it's sound.")]
     public Task<string> CheckOutput(
-        [Description("The formats to check: fhir, fhir-transaction, ndjson, hl7, x12. Default all but ndjson (which is checked a type at a time and is slow on big populations).")] List<string>? formats = null,
+        [Description("The formats to check: fhir, fhir-transaction, ndjson, hl7, x12, ncpdp, cda. Default all but ndjson (which is checked a type at a time and is slow on big populations).")] List<string>? formats = null,
         [Description("Only these patients (their numbers). Default: everyone.")] List<int>? patients = null,
         CancellationToken cancel = default) =>
         Answer("checked the output", population =>
         {
             var chosen = patients is { Count: > 0 } ? patients.Select(population.Patient).ToList() : null;
-            var want = formats is { Count: > 0 } ? formats : ["fhir", "fhir-transaction", "hl7", "x12"];
+            var want = formats is { Count: > 0 } ? formats : ["fhir", "fhir-transaction", "hl7", "x12", "ncpdp", "cda"];
             var files = new JsonArray();
             var total = 0;
             var findings = 0;
@@ -354,10 +426,10 @@ public sealed partial class PatientTools(IExplorerHost host)
         }, cancel);
 
     [McpServerTool(Name = "write_files", ReadOnly = false, Idempotent = false, Destructive = false, OpenWorld = false)]
-    [Description("Writes the current population (or some patients) as files into a new folder inside the working folder: fhir/ (a Bundle per patient), fhir-transactions/, ndjson/ (bulk data by resource type), hl7/ (ADT, ORU and VXU feeds), x12/ (837P, 835, 270 and 271 per payer), csv/ (tables), and manifest.json with the settings that make them again. Never writes into a folder that has anything in it.")]
+    [Description("Writes the current population (or some patients) as files into a new folder inside the working folder: fhir/ (a Bundle per patient), fhir-transactions/, ndjson/ (bulk data by resource type), hl7/ (ADT, ORU, VXU, SIU, ORM, DFT, RDE and MDM feeds), x12/ (837P, 837I, 277CA, 835, 270/271, 276/277, 278 and 834 per payer), ncpdp/ (pharmacy claims and responses per drug plan), cda/ (C-CDA documents per patient), csv/ (tables), and manifest.json with the settings that make them again. Never writes into a folder that has anything in it.")]
     public Task<string> WriteFiles(
         [Description("The new folder, relative to the working folder: \"synthetic/clinic-100\".")] string folder,
-        [Description("The formats: fhir, fhir-transaction, ndjson, hl7, x12, csv. Default all.")] List<string>? formats = null,
+        [Description("The formats: fhir, fhir-transaction, ndjson, hl7, x12, ncpdp, cda, csv. Default all.")] List<string>? formats = null,
         [Description("Only these patients (their numbers). Default: everyone.")] List<int>? patients = null,
         CancellationToken cancel = default) =>
         Answer("wrote files", population =>

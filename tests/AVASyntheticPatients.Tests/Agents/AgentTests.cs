@@ -42,7 +42,7 @@ public sealed class AgentTests
     [
         "describe_generator", "generate", "summarize_population", "list_patients", "get_patient", "get_patient_as",
         "list_claims", "check_output", "write_files", "render_view", "get_view", "show_in_view", "batch", "get_recording",
-        "save_steps", "run_steps", "checkpoint", "diff", "render_checkpoint", "restore_checkpoint",
+        "save_steps", "run_steps", "checkpoint", "diff", "render_checkpoint", "restore_checkpoint", "get_note", "write_note",
     ];
 
     /// <summary>A server in a new working folder, with no window round it, and (unless asked not to) 25 patients made.</summary>
@@ -128,7 +128,7 @@ public sealed class AgentTests
         }
         foreach (var name in ChatTools.Core) Assert.Contains(name, ToolNames);
         var changing = tools.Where(t => t.Annotations?.ReadOnlyHint != true).Select(t => t.Name).Order();
-        Assert.Equal(["batch", "checkpoint", "generate", "restore_checkpoint", "run_steps", "save_steps", "show_in_view", "write_files"], changing);
+        Assert.Equal(["batch", "checkpoint", "generate", "restore_checkpoint", "run_steps", "save_steps", "show_in_view", "write_files", "write_note"], changing);
         Assert.All(tools, t => Assert.NotEqual(true, t.Annotations?.DestructiveHint));
         Assert.All(tools, t => Assert.NotEqual(true, t.Annotations?.OpenWorldHint));
     }, population: false);
@@ -167,7 +167,7 @@ public sealed class AgentTests
         var diabetics = rig.Ok("list_patients", new { condition = "diabetes", limit = 100 });
         Assert.Equal(pop.Patients.Count(p => p.Conditions.Any(c => c.Snomed == Codes.Diabetes.Snomed && c.ActiveOn(pop.AsOf))), diabetics.GetProperty("count").GetInt32());
         var medicare = rig.Ok("list_patients", new { insurance = "medicare", min_age = 65 });
-        Assert.All(medicare.GetProperty("patients").EnumerateArray(), p => Assert.Equal("Medicare Part B", p.GetProperty("insurance").GetString()));
+        Assert.All(medicare.GetProperty("patients").EnumerateArray(), p => Assert.Equal("Medicare", p.GetProperty("insurance").GetString()));
         Assert.Contains("isn't a condition key", rig.Error("list_patients", new { condition = "gout" }));
 
         var who = diabetics.GetProperty("patients")[0].GetProperty("patient").GetInt32();
@@ -188,6 +188,23 @@ public sealed class AgentTests
         Assert.Equal(pop.Claims.Count(c => c.Status == ClaimStatus.Denied), denied.GetProperty("count").GetInt32());
         var sixteen = rig.Ok("list_claims", new { reason = "16" });
         Assert.All(sixteen.GetProperty("claims").EnumerateArray(), c => Assert.Contains("CO-16", c.GetProperty("adjustments").GetString()));
+    });
+
+    [Fact]
+    public void Notes_are_listed_read_and_rewritten_in_every_format() => WithRig(rig =>
+    {
+        var pop = rig.Session.Population!;
+        var who = pop.Patients.First(p => p.Encounters.Count(e => e.Kind != EncounterKind.Immunization) >= 2).Number;
+        var list = rig.Ok("get_note", new { patient = who });
+        var visit = list.GetProperty("notes")[0].GetProperty("visit").GetString()!;
+        var note = rig.Ok("get_note", new { patient = who, visit });
+        Assert.False(note.GetProperty("rewritten").GetBoolean());
+        Assert.Contains("ASSESSMENT", note.GetProperty("text").GetString());
+        Assert.True(rig.Ok("write_note", new { patient = who, visit, text = "Seen today. Doing well; plan unchanged." }).GetProperty("rewritten").GetBoolean());
+        Assert.Equal("Seen today. Doing well; plan unchanged.", rig.Ok("get_note", new { patient = who, visit }).GetProperty("text").GetString());
+        Assert.Contains("Seen today. Doing well; plan unchanged.", rig.Ok("get_patient_as", new { patient = who, format = "hl7-mdm" }).GetProperty("text").GetString());
+        Assert.False(rig.Ok("write_note", new { patient = who, visit, text = "" }).GetProperty("rewritten").GetBoolean());
+        Assert.Contains("has no note", rig.Error("get_note", new { patient = who, visit = "V999" }));
     });
 
     [Fact]
@@ -261,7 +278,7 @@ public sealed class AgentTests
     public void Every_recipe_runs_call_by_call() => HeadlessApp.Run(() =>
     {
         var recipes = typeof(Recipes).GetMethods(BindingFlags.Public | BindingFlags.Static).Where(m => m.GetCustomAttribute<McpServerPromptAttribute>() != null).ToList();
-        Assert.Equal(6, recipes.Count);
+        Assert.Equal(7, recipes.Count);
         foreach (var recipe in recipes)
         {
             using var rig = new Rig();

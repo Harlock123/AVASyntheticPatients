@@ -11,9 +11,11 @@ public enum RefStyle { Uuid, Relative }
 /// <summary>
 /// FHIR R4 from a population: each patient as a Bundle (a collection, or a transaction that PUTs every resource), or
 /// everyone as bulk-data NDJSON, one file per resource type, as a $export gives it. Every resource the patient's
-/// resources refer to (practitioners, organizations, payers) is in their Bundle, so each stands alone.
+/// resources refer to (practitioners, organizations, payers) is in their Bundle, so each stands alone. Resources
+/// claim the US Core 6.1 profiles (and CARIN Blue Button 2.0 for claims data: ExplanationOfBenefit by kind, and the
+/// Patient, Coverage, Organization and Practitioner it refers to) in meta.profile.
 /// </summary>
-public sealed class FhirWriter(Population population)
+public sealed partial class FhirWriter(Population population)
 {
     private readonly Clock _clock = new(population.Settings.State);
     private readonly DateTime _asOf = population.AsOf;
@@ -23,9 +25,27 @@ public sealed class FhirWriter(Population population)
 
     private const string Base = "http://hl7.org/fhir/";
     private const string Terminology = "http://terminology.hl7.org/CodeSystem/";
-    public const string MrnSystem = "http://synthetic.example.org/fhir/mrn";
+    // Identifier systems for the generator's own numbers, under HL7's root for examples (2.16.840.1.113883.19).
+    public const string MrnSystem = "urn:oid:2.16.840.1.113883.19.5.99999.1";
+    public const string VisitSystem = "urn:oid:2.16.840.1.113883.19.5.99999.2";
+    public const string LabOrderSystem = "urn:oid:2.16.840.1.113883.19.5.99999.3";
+    public const string ClaimSystem = "urn:oid:2.16.840.1.113883.19.5.99999.4";
+    public const string PayerClaimSystem = "urn:oid:2.16.840.1.113883.19.5.99999.5";
+    public const string RxSystem = "urn:oid:2.16.840.1.113883.19.5.99999.6";
+    public const string RxClaimSystem = "urn:oid:2.16.840.1.113883.19.5.99999.7";
+    public const string MemberSystem = "urn:oid:2.16.840.1.113883.19.5.99999.8";
+    private const string TinSystem = "urn:oid:2.16.840.1.113883.4.4";
     public const string NpiSystem = "http://hl7.org/fhir/sid/us-npi";
     public const string CarcSystem = "https://x12.org/codes/claim-adjustment-reason-codes";
+    private const string UsCoreBase = "http://hl7.org/fhir/us/core/StructureDefinition/";
+    private const string CarinBase = "http://hl7.org/fhir/us/carin-bb/StructureDefinition/";
+
+    /// <summary>meta: when it was last updated (CARIN wants it) and the profiles it claims.</summary>
+    private JsonObject Meta(params string[] profiles) => new()
+    {
+        ["lastUpdated"] = _clock.Fhir(_asOf),
+        ["profile"] = new JsonArray(profiles.Select(x => (JsonNode)(x.StartsWith("C4BB", StringComparison.Ordinal) ? CarinBase + x + "|2.0.0" : UsCoreBase + x + "|6.1.0")).ToArray()),
+    };
 
     // ───────────────────────────── a patient ─────────────────────────────
 
@@ -66,6 +86,7 @@ public sealed class FhirWriter(Population population)
     private IEnumerable<(JsonObject Resource, string Type, string Id)> PatientOwn(PatientRecord p, Refs refs)
     {
         yield return (Patient(p, refs), "Patient", p.Person.Id);
+        foreach (var m in p.Person.Household.Members.Where(m => m.Index != p.Person.MemberIndex)) yield return (RelatedPerson(p, m, refs), "RelatedPerson", RelatedId(p, m));
         foreach (var c in p.Coverages) yield return (Coverage(p, c, refs), "Coverage", c.Id);
         foreach (var a in p.Allergies) yield return (Allergy(p, a, refs), "AllergyIntolerance", a.Id);
         foreach (var c in p.Conditions.Where(c => c.Encounter == null)) yield return (Condition(p, c, refs), "Condition", c.Id);
@@ -85,10 +106,13 @@ public sealed class FhirWriter(Population population)
                 if (c.Status != ClaimStatus.Pending) yield return (Eob(p, c, refs), "ExplanationOfBenefit", Eob(c));
             }
         }
+        foreach (var n in Notes.For(p, _asOf)) yield return (DocumentReference(p, n, refs), "DocumentReference", n.Id);
+        foreach (var f in p.Fills.Where(f => f.Status != "rejected"))
+        {
+            yield return (MedicationDispense(p, f, refs), "MedicationDispense", f.Id);
+            if (f.Status == "paid") yield return (PharmacyEob(p, f, refs), "ExplanationOfBenefit", PharmacyEobId(f));
+        }
     }
-
-    /// <summary>The ExplanationOfBenefit's id: the claim's, turned (it's a resource of its own).</summary>
-    public static string Eob(Claim c) => c.Id[..^12] + new string(c.Id[^12..].Reverse().ToArray());
 
     private sealed class Refs(RefStyle style)
     {
@@ -106,7 +130,10 @@ public sealed class FhirWriter(Population population)
     {
         ["resourceType"] = "Organization",
         ["id"] = o.Id,
-        ["identifier"] = new JsonArray(new JsonObject { ["system"] = NpiSystem, ["value"] = o.Npi }, new JsonObject { ["system"] = "urn:oid:2.16.840.1.113883.4.4", ["value"] = o.Tin }),
+        ["meta"] = Meta("us-core-organization", "C4BB-Organization"),
+        ["identifier"] = new JsonArray(
+            new JsonObject { ["type"] = Concept(Terminology + "v2-0203", "NPI", "National provider identifier"), ["system"] = NpiSystem, ["value"] = o.Npi },
+            new JsonObject { ["type"] = Concept(Terminology + "v2-0203", "TAX", "Tax ID number"), ["system"] = TinSystem, ["value"] = o.Tin }),
         ["active"] = true,
         ["type"] = new JsonArray(Concept(Terminology + "organization-type", provider ? "prov" : "pay", provider ? "Healthcare Provider" : "Payer")),
         ["name"] = o.Name,
@@ -118,7 +145,10 @@ public sealed class FhirWriter(Population population)
     {
         ["resourceType"] = "Organization",
         ["id"] = p.Id,
-        ["identifier"] = new JsonArray(new JsonObject { ["system"] = "http://synthetic.example.org/fhir/payer-id", ["value"] = p.PayerId }),
+        ["meta"] = Meta("us-core-organization", "C4BB-Organization"),
+        ["identifier"] = new JsonArray(
+            new JsonObject { ["type"] = Concept("http://hl7.org/fhir/us/carin-bb/CodeSystem/C4BBIdentifierType", "payerid", "Payer ID"), ["value"] = p.PayerId },
+            new JsonObject { ["type"] = Concept(Terminology + "v2-0203", "TAX", "Tax ID number"), ["system"] = TinSystem, ["value"] = p.Tin }),
         ["active"] = true,
         ["type"] = new JsonArray(Concept(Terminology + "organization-type", "pay", "Payer")),
         ["name"] = p.Name,
@@ -129,10 +159,12 @@ public sealed class FhirWriter(Population population)
     {
         ["resourceType"] = "Practitioner",
         ["id"] = p.Id,
-        ["identifier"] = new JsonArray(new JsonObject { ["system"] = NpiSystem, ["value"] = p.Npi }),
+        ["meta"] = Meta("us-core-practitioner", "C4BB-Practitioner"),
+        ["identifier"] = new JsonArray(new JsonObject { ["type"] = Concept(Terminology + "v2-0203", "NPI", "National provider identifier"), ["system"] = NpiSystem, ["value"] = p.Npi }),
         ["active"] = true,
         ["name"] = new JsonArray(new JsonObject { ["family"] = p.Family, ["given"] = new JsonArray(p.Given), ["prefix"] = new JsonArray("Dr.") }),
-        ["qualification"] = new JsonArray(new JsonObject { ["code"] = new JsonObject { ["coding"] = new JsonArray(Coding("http://nucc.org/provider-taxonomy", p.Taxonomy, p.Specialty)), ["text"] = p.Specialty } }),
+        // The NUCC taxonomy wants a version the generator doesn't track: the specialty and its code go in as text.
+        ["qualification"] = new JsonArray(new JsonObject { ["code"] = new JsonObject { ["text"] = $"{p.Specialty} (NUCC {p.Taxonomy})" } }),
     };
 
     // ───────────────────────────── the patient's ─────────────────────────────
@@ -140,22 +172,28 @@ public sealed class FhirWriter(Population population)
     private JsonObject Patient(PatientRecord rec, Refs refs)
     {
         var p = rec.Person;
-        return new JsonObject
+        var telecom = new JsonArray(new JsonObject { ["system"] = "phone", ["value"] = p.Phone, ["use"] = "home" });
+        if (p.Email.Length > 0) telecom.Add(new JsonObject { ["system"] = "email", ["value"] = p.Email });
+        var o = new JsonObject
         {
             ["resourceType"] = "Patient",
             ["id"] = p.Id,
+            ["meta"] = Meta("us-core-patient", "C4BB-Patient"),
             ["extension"] = new JsonArray(
                 UsCore("us-core-race", p.Race),
                 UsCore("us-core-ethnicity", p.Ethnicity),
                 new JsonObject { ["url"] = "http://hl7.org/fhir/us/core/StructureDefinition/us-core-birthsex", ["valueCode"] = p.Sex == Sex.Female ? "F" : "M" }),
             ["identifier"] = new JsonArray(
                 new JsonObject { ["type"] = Concept(Terminology + "v2-0203", "MR", "Medical record number"), ["system"] = MrnSystem, ["value"] = p.Mrn },
-                new JsonObject { ["type"] = Concept(Terminology + "v2-0203", "SS", "Social Security number"), ["system"] = "http://hl7.org/fhir/sid/us-ssn", ["value"] = p.Ssn }),
+                new JsonObject { ["type"] = Concept(Terminology + "v2-0203", "SS", "Social Security number"), ["system"] = "http://hl7.org/fhir/sid/us-ssn", ["value"] = p.Ssn },
+                new JsonObject
+                {
+                    ["type"] = Concept(Terminology + "v2-0203", "MB", "Member Number"), ["system"] = MemberSystem,
+                    ["value"] = (rec.Coverages.LastOrDefault(c => !c.PharmacyOnly) ?? rec.Coverages.LastOrDefault())?.MemberId ?? p.Mrn,
+                }),
             ["active"] = true,
             ["name"] = new JsonArray(new JsonObject { ["use"] = "official", ["family"] = p.Family, ["given"] = new JsonArray(p.Given, p.Middle) }),
-            ["telecom"] = new JsonArray(
-                new JsonObject { ["system"] = "phone", ["value"] = p.Phone, ["use"] = "home" },
-                new JsonObject { ["system"] = "email", ["value"] = p.Email }),
+            ["telecom"] = telecom,
             ["gender"] = p.Sex == Sex.Female ? "female" : "male",
             ["birthDate"] = Clock.Date(p.BirthDate),
             ["address"] = new JsonArray(Address(p.Address, "home")),
@@ -167,6 +205,49 @@ public sealed class FhirWriter(Population population)
             }),
             ["generalPractitioner"] = new JsonArray(refs.To("Practitioner", rec.Pcp.Id, "Dr. " + rec.Pcp.Name)),
             ["managingOrganization"] = refs.To("Organization", rec.Clinic.Id, rec.Clinic.Name),
+        };
+        if (p.Deceased is { } died)
+        {
+            // deceased[x] goes after birthDate.
+            var ordered = new JsonObject();
+            foreach (var (k, v) in o.ToList())
+            {
+                o.Remove(k);
+                ordered[k] = v;
+                if (k == "birthDate") ordered["deceasedDateTime"] = _clock.Fhir(died);
+            }
+            return ordered;
+        }
+        return o;
+    }
+
+    /// <summary>A RelatedPerson's id: made from the patient's and the member's, the same every time.</summary>
+    public static string RelatedId(PatientRecord p, HouseholdMember m) => p.Person.Id[..24] + (m.Index + 1).ToString("x12", CultureInfo.InvariantCulture);
+
+    /// <summary>Someone in the patient's household: a parent, a spouse or partner, a child or sibling.</summary>
+    private JsonObject RelatedPerson(PatientRecord rec, HouseholdMember m, Refs refs)
+    {
+        var me = rec.Person.Member;
+        var (code, display) = (me.IsChild, m.IsChild) switch
+        {
+            (true, false) => m.Sex == Sex.Female ? ("MTH", "mother") : ("FTH", "father"),
+            (true, true) => ("SIB", "sibling"),
+            (false, true) => ("CHILD", "child"),
+            _ => ("SPS", "spouse"),
+        };
+        return new JsonObject
+        {
+            ["resourceType"] = "RelatedPerson",
+            ["id"] = RelatedId(rec, m),
+            ["meta"] = Meta("us-core-relatedperson"),
+            ["active"] = true,
+            ["patient"] = refs.To("Patient", rec.Person.Id),
+            ["relationship"] = new JsonArray(Concept("http://terminology.hl7.org/CodeSystem/v3-RoleCode", code, display)),
+            ["name"] = new JsonArray(new JsonObject { ["family"] = m.Family, ["given"] = new JsonArray(m.Given, m.Middle) }),
+            ["telecom"] = new JsonArray(new JsonObject { ["system"] = "phone", ["value"] = rec.Person.Phone, ["use"] = "home" }),
+            ["address"] = new JsonArray(Address(rec.Person.Address, "home")),
+            ["gender"] = m.Sex == Sex.Female ? "female" : "male",
+            ["birthDate"] = Clock.Date(m.BirthDate),
         };
     }
 
@@ -182,27 +263,46 @@ public sealed class FhirWriter(Population population)
     {
         var period = new JsonObject { ["start"] = Clock.Date(c.Start) };
         if (c.End is { } end) period["end"] = Clock.Date(end);
-        var classes = new JsonArray(new JsonObject { ["type"] = Concept(Terminology + "coverage-class", "plan", "Plan"), ["value"] = c.Payer.PayerId + "-" + (c.Group ?? "IND"), ["name"] = c.Plan });
-        if (c.Group != null) classes.Add(new JsonObject { ["type"] = Concept(Terminology + "coverage-class", "group", "Group"), ["value"] = c.Group });
-        return new JsonObject
+        var classes = new JsonArray();
+        if (c.Group != null) classes.Add(new JsonObject { ["type"] = Concept(Terminology + "coverage-class", "group", "Group"), ["value"] = c.Group, ["name"] = c.Sponsor ?? c.Plan });
+        classes.Add(new JsonObject { ["type"] = Concept(Terminology + "coverage-class", "plan", "Plan"), ["value"] = c.Payer.PayerId + "-" + (c.Group ?? "IND"), ["name"] = c.Plan });
+        if (c.Payer.RxBin.Length > 0)
+        {
+            classes.Add(new JsonObject { ["type"] = Concept(Terminology + "coverage-class", "rxbin", "RX BIN"), ["value"] = c.Payer.RxBin });
+            classes.Add(new JsonObject { ["type"] = Concept(Terminology + "coverage-class", "rxpcn", "RX PCN"), ["value"] = c.Payer.RxPcn });
+        }
+        var (sop, sopName) = c.Payer.Kind switch { PayerKind.Medicare or PayerKind.PartD => ("1", "MEDICARE"), PayerKind.Medicaid => ("2", "MEDICAID"), _ => ("5", "PRIVATE HEALTH INSURANCE") };
+        var o = new JsonObject
         {
             ["resourceType"] = "Coverage",
             ["id"] = c.Id,
-            ["identifier"] = new JsonArray(new JsonObject { ["type"] = Concept(Terminology + "v2-0203", "MB", "Member Number"), ["value"] = c.MemberId }),
+            ["meta"] = Meta("us-core-coverage", "C4BB-Coverage"),
+            ["identifier"] = new JsonArray(new JsonObject
+            {
+                ["type"] = Concept(Terminology + "v2-0203", "MB", "Member Number"),
+                ["value"] = c.MemberId,
+                ["assigner"] = refs.To("Organization", c.Payer.Id, c.Payer.Name),
+            }),
             ["status"] = c.End is { } e && e < DateOnly.FromDateTime(_asOf) ? "cancelled" : "active",
-            ["subscriberId"] = c.MemberId,
-            ["beneficiary"] = refs.To("Patient", p.Person.Id),
-            ["relationship"] = Concept(Terminology + "subscriber-relationship", "self", "Self"),
-            ["period"] = period,
-            ["payor"] = new JsonArray(refs.To("Organization", c.Payer.Id, c.Payer.Name)),
-            ["class"] = classes,
+            ["type"] = Concept("urn:oid:2.16.840.1.113883.3.221.5", sop, sopName),
         };
+        if (c.Subscriber is { } sub) o["subscriber"] = refs.To("RelatedPerson", RelatedId(p, sub), sub.Name);
+        else o["subscriber"] = refs.To("Patient", p.Person.Id);
+        o["subscriberId"] = c.SubscriberId;
+        o["beneficiary"] = refs.To("Patient", p.Person.Id);
+        if (c.Subscriber != null) o["dependent"] = c.MemberId[^2..];
+        o["relationship"] = Concept(Terminology + "subscriber-relationship", c.Relationship, c.Relationship switch { "spouse" => "Spouse", "child" => "Child", _ => "Self" });
+        o["period"] = period;
+        o["payor"] = new JsonArray(refs.To("Organization", c.Payer.Id, c.Payer.Name));
+        o["class"] = classes;
+        return o;
     }
 
     private JsonObject Allergy(PatientRecord p, Allergy a, Refs refs) => new()
     {
         ["resourceType"] = "AllergyIntolerance",
         ["id"] = a.Id,
+        ["meta"] = Meta("us-core-allergyintolerance"),
         ["clinicalStatus"] = Concept(Terminology + "allergyintolerance-clinical", "active", "Active"),
         ["verificationStatus"] = Concept(Terminology + "allergyintolerance-verification", "confirmed", "Confirmed"),
         ["type"] = "allergy",
@@ -220,10 +320,11 @@ public sealed class FhirWriter(Population population)
         {
             ["resourceType"] = "Encounter",
             ["id"] = e.Id,
-            ["identifier"] = new JsonArray(new JsonObject { ["type"] = Concept(Terminology + "v2-0203", "VN", "Visit number"), ["system"] = "http://synthetic.example.org/fhir/visit", ["value"] = e.VisitNumber }),
+            ["meta"] = Meta("us-core-encounter"),
+            ["identifier"] = new JsonArray(new JsonObject { ["type"] = Concept(Terminology + "v2-0203", "VN", "Visit number"), ["system"] = VisitSystem, ["value"] = e.VisitNumber }),
             ["status"] = "finished",
             ["class"] = Coding("http://terminology.hl7.org/CodeSystem/v3-ActCode", e.Class, e.Class switch { "EMER" => "emergency", "IMP" => "inpatient encounter", _ => "ambulatory" }),
-            ["type"] = new JsonArray(Concept(e.Type)),
+            ["type"] = new JsonArray(EncounterType(e)),
             ["subject"] = refs.To("Patient", p.Person.Id, p.Person.Name),
             ["participant"] = new JsonArray(new JsonObject
             {
@@ -235,22 +336,37 @@ public sealed class FhirWriter(Population population)
         };
         if (e.Reason != null) o["reasonCode"] = new JsonArray(Concept(e.Reason));
         if (e.IsInpatient)
-            o["hospitalization"] = new JsonObject { ["dischargeDisposition"] = Concept(Terminology + "discharge-disposition", "home", "Home") };
+        {
+            var (code, display) = e.DischargeStatus switch { "03" => ("snf", "Skilled nursing facility"), "20" => ("exp", "Expired"), "06" => ("home", "Home"), _ => ("home", "Home") };
+            o["hospitalization"] = new JsonObject
+            {
+                ["admitSource"] = e.AdmitSource == "5" ? Concept(Terminology + "admit-source", "born", "Born in hospital")
+                    : e.AdmitType == "1" ? Concept(Terminology + "admit-source", "emd", "From accident/emergency department") : Concept(Terminology + "admit-source", "gp", "General Practitioner referral"),
+                ["dischargeDisposition"] = Concept(Terminology + "discharge-disposition", code, display),
+            };
+        }
+        o["location"] = new JsonArray(new JsonObject { ["location"] = new JsonObject { ["display"] = e.Organization.Name } });
         return o;
     }
 
     private JsonObject Condition(PatientRecord p, Condition c, Refs refs)
     {
         var active = c.ActiveOn(_asOf);
+        var concern = c.Category == "health-concern";
+        var category = new JsonArray(concern
+            ? Concept("http://hl7.org/fhir/us/core/CodeSystem/condition-category", "health-concern", "Health Concern")
+            : c.Chronic
+            ? Concept(Terminology + "condition-category", "problem-list-item", "Problem List Item")
+            : Concept(Terminology + "condition-category", "encounter-diagnosis", "Encounter Diagnosis"));
+        if (concern) category.Add(Concept("http://hl7.org/fhir/us/core/CodeSystem/us-core-category", "sdoh", "SDOH"));
         var o = new JsonObject
         {
             ["resourceType"] = "Condition",
             ["id"] = c.Id,
+            ["meta"] = Meta(c.Chronic ? "us-core-condition-problems-health-concerns" : "us-core-condition-encounter-diagnosis"),
             ["clinicalStatus"] = Concept(Terminology + "condition-clinical", active ? "active" : "resolved", active ? "Active" : "Resolved"),
             ["verificationStatus"] = Concept(Terminology + "condition-ver-status", "confirmed", "Confirmed"),
-            ["category"] = new JsonArray(c.Chronic
-                ? Concept(Terminology + "condition-category", "problem-list-item", "Problem List Item")
-                : Concept(Terminology + "condition-category", "encounter-diagnosis", "Encounter Diagnosis")),
+            ["category"] = category,
             ["code"] = new JsonObject
             {
                 ["coding"] = new JsonArray(Coding(c.Snomed), Coding(c.Icd10)),
@@ -267,20 +383,30 @@ public sealed class FhirWriter(Population population)
 
     private JsonObject Observation(PatientRecord p, Observation ob, Refs refs)
     {
+        var category = new JsonArray(Concept(Terminology + "observation-category", ob.Category, ob.Category switch
+        {
+            "vital-signs" => "Vital Signs", "laboratory" => "Laboratory", "social-history" => "Social History", _ => "Survey",
+        }));
+        var sdoh = SocialCodes.Contains(ob.Code.Value);
+        if (sdoh) category.Add(Concept("http://hl7.org/fhir/us/core/CodeSystem/us-core-category", "sdoh", "SDOH"));
+        var code = Concept(ob.Code);
+        if (ob.Code == Codes.OxygenSaturation.Code)
+            code["coding"]!.AsArray().Insert(0, Coding(Code.Loinc, "59408-5", "Oxygen saturation in Arterial blood by Pulse oximetry"));
         var o = new JsonObject
         {
             ["resourceType"] = "Observation",
             ["id"] = ob.Id,
+            ["meta"] = Meta(ObservationProfile(ob)),
             ["status"] = "final",
-            ["category"] = new JsonArray(Concept(Terminology + "observation-category", ob.Category, ob.Category switch
-            {
-                "vital-signs" => "Vital Signs", "laboratory" => "Laboratory", "social-history" => "Social History", _ => "Survey",
-            })),
-            ["code"] = Concept(ob.Code),
+            ["category"] = category,
+            ["code"] = code,
             ["subject"] = refs.To("Patient", p.Person.Id),
             ["encounter"] = refs.To("Encounter", ob.Encounter.Id),
             ["effectiveDateTime"] = _clock.Fhir(ob.When),
             ["issued"] = _clock.Fhir(ob.Category == "laboratory" ? ob.When.AddHours(3) : ob.When),
+            ["performer"] = new JsonArray(ob.Category == "laboratory"
+                ? refs.To("Organization", ob.Encounter.Organization.Id, ob.Encounter.Organization.Name)
+                : refs.To("Practitioner", ob.Encounter.Practitioner.Id, "Dr. " + ob.Encounter.Practitioner.Name)),
         };
         if (ob.Value is { } v) o["valueQuantity"] = Quantity(v, ob.Unit, ob.Ucum);
         if (ob.Answer is { } a) o["valueCodeableConcept"] = Concept(a);
@@ -298,11 +424,32 @@ public sealed class FhirWriter(Population population)
         return o;
     }
 
+    /// <summary>An encounter's type: its SNOMED CT code, and the CPT evaluation-and-management code it was billed with, if one.</summary>
+    private static JsonObject EncounterType(Encounter e)
+    {
+        var o = Concept(e.Type);
+        if (e.Lines.FirstOrDefault(l => l.Service.Value.StartsWith("99", StringComparison.Ordinal) && l.Service.System == Code.Cpt) is { } em)
+            o["coding"]!.AsArray().Add(Coding(em.Service));
+        return o;
+    }
+
+    private static readonly HashSet<string> SocialCodes = [Codes.FoodWorry.Value, Codes.FoodDidntLast.Value, Codes.FoodRisk.Value, Codes.HousingStatus.Value, Codes.TransportBarrier.Value];
+
+    /// <summary>The US Core profile an observation claims, by what it is.</summary>
+    private static string ObservationProfile(Observation o) => o.Code.Value switch
+    {
+        "85354-9" => "us-core-blood-pressure", "39156-5" => "us-core-bmi", "8302-2" => "us-core-body-height", "29463-7" => "us-core-body-weight",
+        "8867-4" => "us-core-heart-rate", "9279-1" => "us-core-respiratory-rate", "8310-5" => "us-core-body-temperature", "2708-6" => "us-core-pulse-oximetry",
+        "72166-2" => "us-core-smokingstatus",
+        _ => o.Category == "laboratory" ? "us-core-observation-lab" : "us-core-observation-screening-assessment",
+    };
+
     private JsonObject Report(PatientRecord p, Report r, Refs refs) => new()
     {
         ["resourceType"] = "DiagnosticReport",
         ["id"] = r.Id,
-        ["identifier"] = new JsonArray(new JsonObject { ["type"] = Concept(Terminology + "v2-0203", "FILL", "Filler Identifier"), ["system"] = "http://synthetic.example.org/fhir/lab-order", ["value"] = r.OrderNumber }),
+        ["meta"] = Meta("us-core-diagnosticreport-lab"),
+        ["identifier"] = new JsonArray(new JsonObject { ["type"] = Concept(Terminology + "v2-0203", "FILL", "Filler Identifier"), ["system"] = LabOrderSystem, ["value"] = r.OrderNumber }),
         ["status"] = "final",
         ["category"] = new JsonArray(Concept(Terminology + "v2-0074", "LAB", "Laboratory")),
         ["code"] = Concept(r.Panel),
@@ -320,6 +467,7 @@ public sealed class FhirWriter(Population population)
         {
             ["resourceType"] = "Procedure",
             ["id"] = x.Id,
+            ["meta"] = Meta("us-core-procedure"),
             ["status"] = "completed",
             ["code"] = Concept(x.Code),
             ["subject"] = refs.To("Patient", p.Person.Id),
@@ -337,8 +485,10 @@ public sealed class FhirWriter(Population population)
         {
             ["resourceType"] = "MedicationRequest",
             ["id"] = m.Id,
+            ["meta"] = Meta("us-core-medicationrequest"),
             ["status"] = m.StatusOn(_asOf),
             ["intent"] = "order",
+            ["reportedBoolean"] = false,
             ["medicationCodeableConcept"] = Concept(m.Drug),
             ["subject"] = refs.To("Patient", p.Person.Id),
             ["authoredOn"] = _clock.Fhir(m.Start),
@@ -356,6 +506,7 @@ public sealed class FhirWriter(Population population)
     {
         ["resourceType"] = "Immunization",
         ["id"] = i.Id,
+        ["meta"] = Meta("us-core-immunization"),
         ["status"] = "completed",
         ["vaccineCode"] = Concept(i.Vaccine),
         ["patient"] = refs.To("Patient", p.Person.Id),
@@ -375,13 +526,13 @@ public sealed class FhirWriter(Population population)
     private JsonObject Claim(PatientRecord p, Claim c, Refs refs)
     {
         var e = c.Encounter;
-        return new JsonObject
+        var o = new JsonObject
         {
             ["resourceType"] = "Claim",
             ["id"] = c.Id,
-            ["identifier"] = new JsonArray(new JsonObject { ["system"] = "http://synthetic.example.org/fhir/claim", ["value"] = c.Number }),
+            ["identifier"] = new JsonArray(new JsonObject { ["system"] = ClaimSystem, ["value"] = c.Number }),
             ["status"] = "active",
-            ["type"] = Concept(Terminology + "claim-type", "professional", "Professional"),
+            ["type"] = c.Institutional ? Concept(Terminology + "claim-type", "institutional", "Institutional") : Concept(Terminology + "claim-type", "professional", "Professional"),
             ["use"] = "claim",
             ["patient"] = refs.To("Patient", p.Person.Id),
             ["billablePeriod"] = new JsonObject { ["start"] = _clock.Fhir(e.Start), ["end"] = _clock.Fhir(e.End) },
@@ -392,79 +543,38 @@ public sealed class FhirWriter(Population population)
             ["careTeam"] = new JsonArray(new JsonObject { ["sequence"] = 1, ["provider"] = refs.To("Practitioner", e.Practitioner.Id) }),
             ["diagnosis"] = new JsonArray(e.Diagnoses.Select((d, i) => (JsonNode)new JsonObject { ["sequence"] = i + 1, ["diagnosisCodeableConcept"] = Concept(d) }).ToArray()),
             ["insurance"] = new JsonArray(new JsonObject { ["sequence"] = 1, ["focal"] = true, ["coverage"] = refs.To("Coverage", c.Coverage.Id) }),
-            ["item"] = new JsonArray(c.Lines.Select((l, i) => (JsonNode)new JsonObject
+            ["item"] = new JsonArray(c.Lines.Select((l, i) =>
             {
-                ["sequence"] = i + 1,
-                ["careTeamSequence"] = new JsonArray(1),
-                ["diagnosisSequence"] = new JsonArray(l.Pointers.Select(x => (JsonNode)x).ToArray()),
-                ["productOrService"] = Concept(l.Service),
-                ["servicedDate"] = Clock.Date(e.Start),
-                ["locationCodeableConcept"] = Concept("https://www.cms.gov/Medicare/Coding/place-of-service-codes/Place_of_Service_Code_Set", e.PlaceOfService, PlaceName(e.PlaceOfService)),
-                ["quantity"] = new JsonObject { ["value"] = l.Units },
-                ["unitPrice"] = Money(l.Charge / l.Units),
-                ["net"] = Money(l.Charge),
-                ["encounter"] = new JsonArray(refs.To("Encounter", e.Id)),
+                var item = new JsonObject
+                {
+                    ["sequence"] = i + 1,
+                    ["careTeamSequence"] = new JsonArray(1),
+                    ["diagnosisSequence"] = new JsonArray(l.Pointers.Select(x => (JsonNode)x).ToArray()),
+                };
+                if (l.Revenue != null) item["revenue"] = Concept(Code.Revenue, l.Revenue, Codes.Revenue[l.Revenue].Words);
+                item["productOrService"] = l.Hcpcs is { } h ? Concept(h) : NotApplicable();
+                item["servicedDate"] = Clock.Date(e.Start);
+                item["locationCodeableConcept"] = Concept("https://www.cms.gov/Medicare/Coding/place-of-service-codes/Place_of_Service_Code_Set", e.PlaceOfService, PlaceName(e.PlaceOfService));
+                item["quantity"] = new JsonObject { ["value"] = l.Units };
+                item["unitPrice"] = Money(l.Charge / l.Units);
+                item["net"] = Money(l.Charge);
+                item["encounter"] = new JsonArray(refs.To("Encounter", e.Id));
+                return (JsonNode)item;
             }).ToArray()),
             ["total"] = Money(c.Charge),
         };
-    }
-
-    private static string PlaceName(string pos) => pos switch { "20" => "Urgent Care Facility", "21" => "Inpatient Hospital", "23" => "Emergency Room – Hospital", _ => "Office" };
-
-    private JsonObject Eob(PatientRecord p, Claim c, Refs refs)
-    {
-        var e = c.Encounter;
-        JsonObject Adj(string code, string display, decimal amount) => new() { ["category"] = Concept(Terminology + "adjudication", code, display), ["amount"] = Money(amount) };
-        var items = new JsonArray();
-        for (var i = 0; i < c.Lines.Count; i++)
-        {
-            var l = c.Lines[i];
-            var adj = new JsonArray(Adj("submitted", "Submitted Amount", l.Charge), Adj("eligible", "Eligible Amount", l.Allowed));
-            var pr = l.Adjustments.Where(a => a.Group == "PR").ToList();
-            if (pr.FirstOrDefault(a => a.Reason == Codes.Copay) is { } copay) adj.Add(Adj("copay", "CoPay", copay.Amount));
-            if (pr.FirstOrDefault(a => a.Reason == Codes.Deductible) is { } ded) adj.Add(Adj("deductible", "Deductible", ded.Amount));
-            adj.Add(Adj("benefit", "Benefit Amount", l.Paid));
-            foreach (var denial in l.Adjustments.Where(a => a.Group == "CO" && a.Reason != Codes.Contractual))
-                adj.Add(new JsonObject
-                {
-                    ["category"] = Concept(Terminology + "adjudication", "submitted", "Submitted Amount"),
-                    ["reason"] = Concept(CarcSystem, denial.Reason, Codes.Denials.GetValueOrDefault(denial.Reason, "Denied")),
-                    ["amount"] = Money(denial.Amount),
-                });
-            items.Add(new JsonObject
-            {
-                ["sequence"] = i + 1,
-                ["productOrService"] = Concept(l.Service),
-                ["servicedDate"] = Clock.Date(e.Start),
-                ["quantity"] = new JsonObject { ["value"] = l.Units },
-                ["net"] = Money(l.Charge),
-                ["adjudication"] = adj,
-            });
-        }
-        var o = new JsonObject
-        {
-            ["resourceType"] = "ExplanationOfBenefit",
-            ["id"] = Eob(c),
-            ["identifier"] = new JsonArray(new JsonObject { ["system"] = "http://synthetic.example.org/fhir/payer-claim", ["value"] = c.PayerClaimNumber }),
-            ["status"] = "active",
-            ["type"] = Concept(Terminology + "claim-type", "professional", "Professional"),
-            ["use"] = "claim",
-            ["patient"] = refs.To("Patient", p.Person.Id),
-            ["billablePeriod"] = new JsonObject { ["start"] = _clock.Fhir(e.Start), ["end"] = _clock.Fhir(e.End) },
-            ["created"] = Clock.Date(c.Paid!.Value),
-            ["insurer"] = refs.To("Organization", c.Coverage.Payer.Id, c.Coverage.Payer.Name),
-            ["provider"] = refs.To("Organization", e.Organization.Id, e.Organization.Name),
-            ["claim"] = refs.To("Claim", c.Id),
-            ["outcome"] = c.Status == ClaimStatus.Denied ? "error" : "complete",
-            ["disposition"] = c.Status == ClaimStatus.Denied ? $"Denied: {c.DenialReason} {Codes.Denials.GetValueOrDefault(c.DenialReason!, "")}".Trim() : "Paid",
-            ["insurance"] = new JsonArray(new JsonObject { ["focal"] = true, ["coverage"] = refs.To("Coverage", c.Coverage.Id) }),
-            ["item"] = items,
-            ["total"] = new JsonArray(Adj("submitted", "Submitted Amount", c.Charge), Adj("benefit", "Benefit Amount", c.PaidAmount)),
-        };
-        if (c.Status != ClaimStatus.Denied)
-            o["payment"] = new JsonObject { ["date"] = Clock.Date(c.Paid.Value), ["amount"] = Money(c.PaidAmount), ["identifier"] = new JsonObject { ["value"] = c.Check ?? "" } };
+        if (c.Institutional && e.IsInpatient && e.Pcs.Count > 0)
+            o["procedure"] = new JsonArray(e.Pcs.Select((x, i) => (JsonNode)new JsonObject { ["sequence"] = i + 1, ["procedureCodeableConcept"] = Concept(x) }).ToArray());
         return o;
     }
+
+    /// <summary>A line with no CPT/HCPCS code (a hospital's room and board): productOrService is "not applicable".</summary>
+    private static JsonObject NotApplicable() => Concept("http://terminology.hl7.org/CodeSystem/data-absent-reason", "not-applicable", "Not Applicable");
+
+    private static string PlaceName(string pos) => pos switch
+    {
+        "20" => "Urgent Care Facility", "21" => "Inpatient Hospital", "22" => "On Campus-Outpatient Hospital", "23" => "Emergency Room – Hospital", _ => "Office",
+    };
 
     // ───────────────────────────── bulk data ─────────────────────────────
 
@@ -498,11 +608,23 @@ public sealed class FhirWriter(Population population)
         ["country"] = "US",
     };
 
-    public static JsonObject Coding(string system, string code, string display) => new() { ["system"] = system, ["code"] = code, ["display"] = display };
+    /// <summary>
+    /// Code systems whose descriptions belong to their publishers (CPT, NDC packages, NUBC, X12): their codings carry
+    /// no display, and the CodeableConcept's text has the generator's own words.
+    /// </summary>
+    private static readonly HashSet<string> NoDisplay = [Code.Cpt, Code.Hcpcs, Code.Ndc, Code.Revenue, CarcSystem];
+
+    public static JsonObject Coding(string system, string code, string display) =>
+        NoDisplay.Contains(system) ? new() { ["system"] = system, ["code"] = code } : new() { ["system"] = system, ["code"] = code, ["display"] = display };
 
     private static JsonObject Coding(Code c) => Coding(c.System, c.Value, c.Display);
 
-    private static JsonObject Concept(string system, string code, string display) => new() { ["coding"] = new JsonArray(Coding(system, code, display)), ["text"] = display };
+    /// <summary>
+    /// A CodeableConcept of one coding. The text is written only when the coding has no display (CPT and the other
+    /// systems whose descriptions aren't ours to copy): elsewhere it would only repeat the display.
+    /// </summary>
+    private static JsonObject Concept(string system, string code, string display) =>
+        NoDisplay.Contains(system) ? new() { ["coding"] = new JsonArray(Coding(system, code, display)), ["text"] = display } : new() { ["coding"] = new JsonArray(Coding(system, code, display)) };
 
     private static JsonObject Concept(Code c) => Concept(c.System, c.Value, c.Display);
 

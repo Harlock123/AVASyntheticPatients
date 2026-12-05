@@ -60,7 +60,7 @@ public static class ChatTools
     public static readonly IReadOnlyList<string> Core =
     [
         "describe_generator", "generate", "summarize_population", "list_patients", "get_patient", "get_patient_as", "list_claims",
-        "check_output", "write_files", "show_in_view",
+        "check_output", "write_files", "show_in_view", "get_note", "write_note",
     ];
 
     /// <summary>The core tools among <paramref name="tools"/>, in the server's order.</summary>

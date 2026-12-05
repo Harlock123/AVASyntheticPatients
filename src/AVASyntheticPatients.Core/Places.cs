@@ -62,6 +62,11 @@ public static class Places
 
     public static string Town(Random r) => r.Pick(TownFirst) + r.Pick(TownLast);
 
+    private static readonly string[] Trades = ["Manufacturing", "Logistics", "Builders", "Foods", "Software", "Health Services", "Credit Union", "School District", "Hardware", "Engineering"];
+
+    /// <summary>A made-up employer: a made-up town's name and a trade.</summary>
+    public static string Employer(Random r) => $"{Town(r)} {r.Pick(Trades)}";
+
     public static string Street(Random r) => $"{r.Next(10, 9900)} {r.Pick(StreetFirst)} {r.Pick(StreetLast)}";
 
     public static string Zip(Random r, StateInfo s) => $"{r.Pick(s.ZipPrefixes):000}{r.Next(1, 99):00}";

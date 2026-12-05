@@ -12,11 +12,12 @@ public static class Generator
     {
         if (settings.Problem() is { } problem) throw new ArgumentException(problem);
         var providers = Providers.Make(settings);
+        var census = Census.Patients(settings, providers, settings.Patients);
         var patients = new PatientRecord[settings.Patients];
         var done = 0;
         Parallel.For(0, settings.Patients, new ParallelOptions { CancellationToken = cancel }, i =>
         {
-            patients[i] = new Life(settings, providers, i + 1).Live();
+            patients[i] = new Life(settings, providers, i + 1, census[i].Household, census[i].Member).Live();
             progress?.Report(Interlocked.Increment(ref done));
         });
         var population = new Population { Settings = settings, Patients = patients, Providers = providers };
@@ -26,7 +27,7 @@ public static class Generator
 }
 
 /// <summary>One patient's life: who they are, their insurance, and month by month their visits, illnesses, results, drugs and claims.</summary>
-internal sealed class Life
+internal sealed partial class Life
 {
     private readonly Random r;
     private readonly Settings s;
@@ -56,18 +57,20 @@ internal sealed class Life
     private DateTime? _pregnantSince;
     private DateTime _lastBirth = DateTime.MinValue;
     private DateTime? _heartAttack;
+    private DateTime? _dueDate;
     private Coverage? _lapsed;
+    private DateTime? _died;
     private readonly Practitioner _pediatrician;
     private readonly Practitioner _familyDoctor;
 
-    public Life(Settings settings, Providers providers, int number)
+    public Life(Settings settings, Providers providers, int number, Household household, int member)
     {
         s = settings;
         pv = providers;
         r = new Random(RandomExtensions.Mix(settings.Seed, number));
         state = Places.States[settings.State.ToUpperInvariant()];
         asOf = settings.AsOf.ToDateTime(new TimeOnly(17, 0));
-        p = MakePerson(number);
+        p = MakePerson(number, household, household.Members[member]);
         _pediatrician = r.Pick(pv.Pediatricians);
         _familyDoctor = r.Pick(pv.FamilyDoctors);
         var clinic = r.Pick(pv.Clinics);
@@ -84,52 +87,26 @@ internal sealed class Life
 
     // ───────────────────────────── the person ─────────────────────────────
 
-    private Person MakePerson(int number)
+    /// <summary>The person, as their household made them: name, sex, birth, address, race and language; the rest is theirs.</summary>
+    private Person MakePerson(int number, Household h, HouseholdMember m)
     {
-        var age = Age();
-        var birth = s.AsOf.AddYears(-age).AddDays(-r.Next(1, 365));
-        var sex = r.Chance(0.51) ? Sex.Female : Sex.Male;
-        var names = sex == Sex.Female ? Places.FemaleNames : Places.MaleNames;
-        var given = r.Pick(names);
-        var middle = r.Pick(names.Where(n => n != given).ToList());
-        var family = r.Pick(Places.Surnames);
-        var hispanic = r.Chance(0.19);
-        var race = Pick(Codes.Races);
+        var age = m.BirthDate is var b ? s.AsOf.Year - b.Year - (s.AsOf < b.AddYears(s.AsOf.Year - b.Year) ? 1 : 0) : 0;
+        var couple = h.Members.Count(x => !x.IsChild) == 2;
+        var id = r.Uuid();
+        var mrn = (10_000_000 + number * 7 + r.Next(0, 7)).ToString(CultureInfo.InvariantCulture);
+        var emailNumber = r.Next(1, 99);
         return new Person
         {
-            Id = r.Uuid(),
-            Mrn = (10_000_000 + number * 7 + r.Next(0, 7)).ToString(CultureInfo.InvariantCulture),
-            Given = given, Middle = middle, Family = family, Sex = sex, BirthDate = birth,
-            Address = new Address(Places.Street(r), Places.Town(r), state.Code, Places.Zip(r, state)),
-            Phone = Places.Phone(r, state),
-            Email = $"{given.ToLowerInvariant()}.{family.ToLowerInvariant()}{r.Next(1, 99)}@example.com",
+            Id = id, Mrn = mrn,
+            Given = m.Given, Middle = m.Middle, Family = m.Family, Sex = m.Sex, BirthDate = m.BirthDate,
+            Address = h.Address, Phone = h.Phone,
+            Email = age >= 16 ? $"{m.Given.ToLowerInvariant()}.{m.Family.ToLowerInvariant()}{emailNumber}@example.com" : "",
             Ssn = Places.Ssn(r),
-            Race = race, Ethnicity = hispanic ? Codes.Hispanic : Codes.NotHispanic,
-            MaritalStatus = age < 18 ? "S" : age > 70 && r.Chance(0.3) ? "W" : r.Pick(["M", "M", "M", "S", "S", "D"]),
-            Language = hispanic && r.Chance(0.45) ? "es" : "en",
+            Race = h.Race, Ethnicity = h.Hispanic ? Codes.Hispanic : Codes.NotHispanic,
+            MaritalStatus = m.IsChild || age < 18 ? "S" : couple ? "M" : age > 70 && r.Chance(0.45) ? "W" : r.Pick(["S", "S", "D"]),
+            Language = h.Spanish ? "es" : "en",
+            Household = h, MemberIndex = m.Index,
         };
-    }
-
-    /// <summary>An age in the settings' range, weighted as a population is: as many young as middle-aged, fewer of the old.</summary>
-    private int Age()
-    {
-        while (true)
-        {
-            var a = r.Next(s.MinAge, s.MaxAge + 1);
-            var weight = a < 60 ? 1.0 : Math.Max(0.08, 1 - (a - 60) / 34.0);
-            if (r.NextDouble() < weight) return a;
-        }
-    }
-
-    private Code Pick(IReadOnlyList<(Code Code, double Share)> items)
-    {
-        var x = r.NextDouble() * items.Sum(i => i.Share);
-        foreach (var (code, share) in items)
-        {
-            if (x < share) return code;
-            x -= share;
-        }
-        return items[^1].Code;
     }
 
     private double AgeAt(DateTime t) => (t - p.BirthDate.ToDateTime(TimeOnly.MinValue)).TotalDays / 365.25;
@@ -140,6 +117,7 @@ internal sealed class Life
     {
         Insure();
         Allergies();
+        Schedule();
         _smoker = false;
         var adultAtStart = AgeAt(start) >= 18;
         if (p.AgeOn(s.AsOf) >= 18)
@@ -149,11 +127,20 @@ internal sealed class Life
             _smoker = rec.SmokingStatus == Codes.CurrentSmoker;
         }
         if (adultAtStart || AgeAt(start) >= 4) AlreadyHad();
+        Latent();
+        if (p.BirthDate.ToDateTime(new TimeOnly(8, 0)) >= start) Born();
 
         for (var month = new DateTime(start.Year, start.Month, 1); month <= asOf; month = month.AddMonths(1))
+        {
             Month(month);
+            if (_died != null) break;
+            if (MightDie(month) is { } died) Die(died, null);
+            if (_died != null) break;
+        }
         rec.Encounters.Sort((a, b) => a.Start.CompareTo(b.Start));
+        Authorize();
         Bill();
+        Fills();
         return rec;
     }
 
@@ -167,20 +154,25 @@ internal sealed class Life
         return d;
     }
 
+    /// <summary>Whether something can still happen at <paramref name="t"/>: not after "today", nor after they died.</summary>
+    private bool Alive(DateTime t) => t <= asOf && (_died == null || t < _died);
+
     private void Month(DateTime month)
     {
         var age = AgeAt(month);
         Encounter? visit = null;
 
         // A wellness visit when one is due.
-        if (WellnessDue(month) is { } wellDay && wellDay >= start && wellDay <= asOf) visit = Wellness(wellDay);
+        if (WellnessDue(month) is { } wellDay && wellDay >= start && Alive(wellDay)) visit = Wellness(wellDay);
 
         // New long-term problems, found at the wellness visit or at a visit for them.
         var onsets = Codes.Chronic.Where(c => !_chronic.ContainsKey(c.Key) && c != Codes.Obesity && r.Chance(Incidence(c, age) / 12)).ToList();
+        // (Incidence is nothing for the cancers and substance use: Latent and Events bring them.)
         foreach (var kind in onsets)
         {
-            var at = visit ?? Office(Day(month), kind.Icd10, Codes.OfficeVisit);
-            if (at.Start > asOf) continue;
+            var day = visit?.Start ?? Day(month);
+            if (!Alive(day)) continue;
+            var at = visit ?? Office(day, kind.Icd10, Codes.OfficeVisit);
             visit = at;
             Diagnose(kind, at);
         }
@@ -191,9 +183,10 @@ internal sealed class Life
         if (due.Count > 0) due = _chronic.Values.Where(c => c.ActiveOn(month) && (due.Contains(c) || FollowUpDue(c, month, 2))).ToList();
         if (due.Count > 0)
         {
-            var at = visit ?? Office(Day(month), due[0].Icd10, Codes.FollowUp);
-            if (at.Start <= asOf)
+            var day = visit?.Start ?? Day(month);
+            if (Alive(day))
             {
+                var at = visit ?? Office(day, due[0].Icd10, Codes.FollowUp);
                 visit = at;
                 foreach (var c in due) FollowUp(c, at);
             }
@@ -203,25 +196,31 @@ internal sealed class Life
         if (Acute(age) is { } acute)
         {
             var when = Day(month);
-            if (when <= asOf) Sick(acute, when);
+            if (Alive(when)) Sick(acute, when);
         }
 
         // A heart attack.
         if (_heartAttack == null && age >= 40 && r.Chance(HeartAttackRisk(age) / 12))
         {
             var when = Day(month).AddHours(r.Next(-6, 6));
-            if (when <= asOf.AddDays(-4) && when >= start) HeartAttack(when);
+            if (Alive(when.AddDays(4)) && when >= start) HeartAttack(when);
         }
 
-        // A pregnancy, from its start to the birth.
-        if (p.Sex == Sex.Female && _pregnantSince == null && age is >= 18 and <= 40 && month > _lastBirth.AddMonths(15) && r.Chance(0.07 / 12))
-            _pregnantSince = Day(month);
+        // A pregnancy, from its start to the birth of one of the household's children.
+        if (_pregnantSince == null && _births.FirstOrDefault(b => b.Since.Year == month.Year && b.Since.Month == month.Month) is { Due: var due0 } birth && due0 != default)
+        {
+            _pregnantSince = birth.Since;
+            _dueDate = birth.Due;
+        }
         if (_pregnantSince is { } since) Pregnancy(since, month);
+
+        // Screening, cancers, the mind, falls, strokes and memory.
+        Events(month, age, visit);
 
         // The season's flu shot.
         if (month.Month is 10 or 11 && age >= 0.5 && !HadFluShot(month) && r.Chance(FluUptake(age) / (month.Month == 10 ? 2 : 1)))
         {
-            var at = visit ?? (Day(month) is var when && when <= asOf ? ShotVisit(when) : null);
+            var at = visit ?? (Day(month) is var when && Alive(when) ? ShotVisit(when) : null);
             if (at != null) Give(Codes.Flu, at, preventive: true);
         }
     }
@@ -230,72 +229,82 @@ internal sealed class Life
 
     private void Insure()
     {
+        var h = p.Household;
+        var m = p.Member;
         var sixtyFive = p.BirthDate.AddYears(65);
         var medicareStart = new DateOnly(sixtyFive.Year, sixtyFive.Month, 1);
+        var end = DateOnly.FromDateTime(asOf);
         var first = DateOnly.FromDateTime(start).AddYears(-r.Next(0, 4)).AddDays(-r.Next(0, 300));
         if (first < p.BirthDate) first = p.BirthDate;
-        if (first >= medicareStart)
+        if (h.Plan is { } plan)
         {
-            rec.Coverages.Add(Medicare(medicareStart));
-            return;
-        }
-        var child = p.AgeOn(DateOnly.FromDateTime(start)) < 19;
-        var medicaid = Math.Min(0.6, s.MedicaidShare * (child ? 2 : 1));
-        var roll = r.NextDouble();
-        Payer? payer = roll < medicaid ? pv.Medicaid : roll < medicaid + s.UninsuredShare ? null : r.Pick(pv.Commercial);
-        var end = DateOnly.FromDateTime(asOf);
-        if (payer != null)
-        {
-            var c = Cover(payer, first);
-            rec.Coverages.Add(c);
-            // A change of plan at a new year, or a lapse of a few months, for some.
-            if (payer.Kind == PayerKind.Commercial && r.Chance(0.12))
+            // The family's employer plan, the subscriber and their dependents, until Medicare.
+            var subscriber = h.Members[plan.Subscriber];
+            Coverage? before = null;
+            foreach (var period in plan.Periods)
             {
-                var year = r.Next(DateOnly.FromDateTime(start).Year + 1, end.Year + 1);
-                var switchDay = new DateOnly(year, 1, 1);
-                if (switchDay > c.Start && switchDay < medicareStart && switchDay <= end)
+                var from = period.Start < p.BirthDate ? p.BirthDate : period.Start;
+                var to = period.End is { } e && e < medicareStart ? e : medicareStart.AddDays(-1);
+                if (from >= medicareStart || to < from) continue;
+                var self = m.Index == plan.Subscriber;
+                var c = new Coverage
                 {
-                    c.End = switchDay.AddDays(-1);
-                    c = Cover(r.Pick(pv.Commercial.Where(x => x != payer).ToList()), switchDay);
-                    rec.Coverages.Add(c);
-                }
+                    Id = r.Uuid(), Payer = period.Payer, MemberId = period.MemberBase + (m.Index + 1).ToString("00", CultureInfo.InvariantCulture),
+                    SubscriberId = period.MemberBase + (plan.Subscriber + 1).ToString("00", CultureInfo.InvariantCulture),
+                    Relationship = self ? "self" : m.IsChild ? "child" : "spouse", Subscriber = self ? null : subscriber,
+                    Plan = period.Plan, Group = period.Group, Start = from, End = period.End == null && to == medicareStart.AddDays(-1) && medicareStart > end ? null : to,
+                    Copay = period.HighDeductible ? 0 : 25, Deductible = period.HighDeductible ? 2000 : 500, Coinsurance = period.HighDeductible ? 0.25m : 0.2m,
+                    HighDeductible = period.HighDeductible, Sponsor = period.Sponsor, SponsorTin = period.SponsorTin,
+                    StartReason = p.BirthDate > period.Start ? "02" : period.StartReason, EndReason = period.End != null ? period.EndReason : to < end ? "07" : null,
+                };
+                if (before != null && before.Payer == c.Payer && before.End is { } gapStart && c.Start > gapStart.AddDays(1)) _lapsed = before;
+                rec.Coverages.Add(c);
+                before = c;
             }
-            if (r.Chance(0.05))
+        }
+        else if (first < medicareStart && (h.Medicaid || (m.IsChild && r.Chance(0.7))))
+        {
+            // Medicaid (or CHIP for a child of a family with no insurance), each member on their own.
+            var c = new Coverage
+            {
+                Id = r.Uuid(), Payer = pv.Medicaid, MemberId = state.Code + r.Digits(9), Plan = pv.Medicaid.Name, Start = first,
+                End = medicareStart <= end ? medicareStart.AddDays(-1) : null, Sponsor = $"{state.Name} Health Authority", SponsorTin = r.Digits(9),
+                StartReason = p.BirthDate > DateOnly.FromDateTime(start) ? "02" : "28", EndReason = medicareStart <= end ? "07" : null,
+            };
+            rec.Coverages.Add(c);
+            // Some lose Medicaid for a few months at a renewal and come back.
+            if (r.Chance(h.HousingUnstable ? 0.1 : 0.05))
             {
                 var gapStart = DateOnly.FromDateTime(start).AddDays(r.Next(60, Math.Max(61, (int)(asOf - start).TotalDays - 200)));
                 if (gapStart > c.Start.AddDays(60) && gapStart < medicareStart && gapStart < end.AddDays(-150))
                 {
+                    var openEnd = c.End;
                     c.End = gapStart;
+                    c.EndReason = "07";
                     _lapsed = c;
-                    var again = Cover(c.Payer, gapStart.AddMonths(r.Next(2, 6)));
+                    var again = new Coverage
+                    {
+                        Id = r.Uuid(), Payer = pv.Medicaid, MemberId = c.MemberId, Plan = c.Plan, Start = gapStart.AddMonths(r.Next(2, 6)), End = openEnd,
+                        Sponsor = c.Sponsor, SponsorTin = c.SponsorTin, StartReason = "41", EndReason = openEnd != null ? "07" : null,
+                    };
                     rec.Coverages.Add(again);
                 }
             }
         }
         if (medicareStart <= end)
         {
-            if (rec.Coverages.Count > 0 && rec.Coverages[^1].End == null) rec.Coverages[^1].End = medicareStart.AddDays(-1);
-            rec.Coverages.Add(Medicare(medicareStart));
+            rec.Coverages.Add(new Coverage
+            {
+                Id = r.Uuid(), Payer = pv.Medicare, MemberId = Places.Mbi(r), Plan = "Original Medicare", Start = medicareStart,
+                Deductible = 240, Coinsurance = 0.2m, StartReason = "28",
+            });
+            if (r.Chance(0.85))
+                rec.Coverages.Add(new Coverage
+                {
+                    Id = r.Uuid(), Payer = pv.PartD, MemberId = "PD" + r.Digits(9), Plan = "Cascade Medicare Rx Standard (PDP)", Group = "RX" + r.Digits(5),
+                    Start = medicareStart.AddMonths(r.Chance(0.8) ? 0 : 1), StartReason = "28",
+                });
         }
-    }
-
-    private Coverage Medicare(DateOnly from) => new()
-    {
-        Id = r.Uuid(), Payer = pv.Medicare, MemberId = Places.Mbi(r), Plan = "Original Medicare Part B", Start = from,
-        Deductible = 240, Coinsurance = 0.2m,
-    };
-
-    private Coverage Cover(Payer payer, DateOnly from)
-    {
-        if (payer.Kind == PayerKind.Medicaid)
-            return new() { Id = r.Uuid(), Payer = payer, MemberId = state.Code + r.Digits(9), Plan = payer.Name, Start = from };
-        var high = r.Chance(0.3);
-        var initials = string.Concat(payer.Name.Split(' ').Take(2).Select(w => w[0]));
-        return new()
-        {
-            Id = r.Uuid(), Payer = payer, MemberId = initials + "X" + r.Digits(9), Plan = $"{payer.Name.Split(' ')[0]} {(high ? "High Deductible" : "PPO")} Plan",
-            Group = "G" + r.Digits(6), Start = from, Copay = high ? 0 : 25, Deductible = high ? 2000 : 500, Coinsurance = high ? 0.25m : 0.2m,
-        };
     }
 
     // ───────────────────────────── allergies and history ─────────────────────────────
@@ -322,7 +331,7 @@ internal sealed class Life
     private void AlreadyHad()
     {
         var age = AgeAt(start);
-        foreach (var kind in Codes.Chronic.Where(k => k != Codes.Obesity && k != Codes.Ckd))
+        foreach (var kind in Codes.Chronic.Where(k => k.Key is not ("obesity" or "ckd") && Prevalence(k, 0) >= 0 && k.Key is not ("alcohol" or "opioid" or "breast-cancer" or "colon-cancer" or "prostate-cancer" or "alzheimers")))
         {
             if (!r.Chance(Prevalence(kind, age))) continue;
             var yearsAgo = kind == Codes.Asthma ? Math.Max(0.5, age - r.Next(3, 11)) : r.NextDouble() * Math.Min(15, Math.Max(0.5, age - 18));
@@ -349,6 +358,7 @@ internal sealed class Life
             "asthma" => 0.08,
             "copd" => age < 45 ? 0 : _smoker ? 0.15 : rec.SmokingStatus == Codes.FormerSmoker ? 0.07 : 0.01,
             "depression" => age < 13 ? 0 : 0.06,
+            "anxiety" => age < 13 ? 0 : 0.05,
             _ => 0,
         };
         if (age < 18 && k.Key is "hypertension" or "diabetes" or "hyperlipidemia") rate = 0;
@@ -368,9 +378,12 @@ internal sealed class Life
             "copd" => age < 45 ? 0 : _smoker ? 0.015 : rec.SmokingStatus == Codes.FormerSmoker ? 0.006 : 0.0005,
             "ckd" => age >= 50 && (_chronic.ContainsKey("diabetes") || _chronic.ContainsKey("hypertension")) ? 0.015 : 0,
             "depression" => age < 13 ? 0 : 0.015,
+            "anxiety" => age < 13 ? 0 : (p.Sex == Sex.Female ? 0.016 : 0.01),
+            "alzheimers" => age < 70 ? 0 : age < 75 ? 0.006 : age < 80 ? 0.012 : age < 85 ? 0.025 : 0.045,
             _ => 0,
         };
         if (Obese(start) && k.Key is "hypertension" or "diabetes") rate *= k.Key == "diabetes" ? 2.5 : 1.6;
+        if (p.Household.FoodInsecure && k.Key == "diabetes") rate *= 1.3;
         return Math.Min(0.5, rate * s.Illness);
     }
 
@@ -386,12 +399,12 @@ internal sealed class Life
 
     private Practitioner Doctor(DateTime t) => AgeAt(t) < 18 ? _pediatrician : _familyDoctor;
 
-    private Encounter Visit(EncounterKind kind, DateTime when, Code type, Code? reason, Practitioner who, Organization where, TimeSpan length)
+    private Encounter Visit(EncounterKind kind, DateTime when, Code type, Code? reason, Practitioner who, Organization where, TimeSpan length, string? pos = null)
     {
         var e = new Encounter
         {
             Id = r.Uuid(), VisitNumber = $"V{rec.Number:D6}{++_visits:D4}", Kind = kind, Start = when, End = when + length, Type = type, Reason = reason,
-            Practitioner = who, Organization = where, Coverage = rec.CoverageOn(DateOnly.FromDateTime(when)),
+            Practitioner = who, Organization = where, Coverage = rec.CoverageOn(DateOnly.FromDateTime(when)), Pos = pos,
         };
         rec.Encounters.Add(e);
         return e;
@@ -439,7 +452,7 @@ internal sealed class Life
         if (month.Month != birth.Month) return null;
         var age = AgeAt(month);
         var cover = rec.CoverageOn(DateOnly.FromDateTime(month));
-        var chance = age < 18 ? 0.85 : cover == null ? 0.3 : cover.Payer.Kind == PayerKind.Medicare ? 0.85 : 0.7;
+        var chance = (age < 18 ? 0.85 : cover == null ? 0.3 : cover.Payer.Kind == PayerKind.Medicare ? 0.85 : 0.7) * (p.Household.NoTransport ? 0.75 : 1);
         return r.Chance(chance) ? Day(month) : null;
     }
 
@@ -480,6 +493,7 @@ internal sealed class Life
                 if (a1c >= 6.5m && r.Chance(0.8)) Diagnose(Codes.Diabetes, e);
             }
             if (when - _lastBloodCount > TimeSpan.FromDays(365 * 3) && r.Chance(0.5)) BloodCount(e, e.Reason!);
+            Screen(e, age);
         }
         return e;
     }
@@ -591,6 +605,25 @@ internal sealed class Life
             case "ckd":
                 if (at != null) MetabolicPanel(at, kind.Icd10);
                 break;
+            case "anxiety":
+                if (at != null) Observe(at, "survey", Codes.Gad7, Gad7(at.Start));
+                if (!_drugs.ContainsKey(Codes.Sertraline.Value) && r.Chance(0.5)) Prescribe(Codes.Sertraline, "Take 1 tablet by mouth once a day", c, at, when);
+                else if (at != null) Counselling(c, at.Start, r.Next(6, 11));
+                if (r.Chance(0.5))
+                {
+                    c.Resolved = when.AddDays(r.Next(240, 720));
+                    if (c.Resolved > asOf) c.Resolved = null;
+                }
+                break;
+            case "alzheimers":
+                if (at != null)
+                {
+                    Observe(at, "survey", Codes.Moca, MocaScore(at.Start));
+                    Procedure(at, Codes.CognitiveTesting, at.Start.AddMinutes(10), c);
+                    at.Lines.Add(Codes.Line("99483", [Dx(at, c.Icd10)]));
+                }
+                Prescribe(Codes.Donepezil, "Take 1 tablet by mouth once a day at bedtime", c, at, when);
+                break;
             case "depression":
                 if (AgeAt(when) >= 18 || r.Chance(0.5)) Prescribe(Codes.Sertraline, "Take 1 tablet by mouth once a day", c, at, when);
                 if (at != null && !rec.Observations.Any(o => o.Encounter == at && o.Code == Codes.Phq9.Code)) Observe(at, "survey", Codes.Phq9, Phq9(at.Start));
@@ -608,13 +641,15 @@ internal sealed class Life
     private bool FollowUpDue(Condition c, DateTime month, int early)
     {
         var key = Codes.Chronic.First(k => k.Snomed == c.Snomed).Key;
-        if (key == "obesity") return false;
-        var every = key switch { "diabetes" => 3, "hypertension" or "ckd" => 6, "depression" => 3, _ => 12 };
+        // Cancers and substance use are seen by their own schedules (Events); obesity isn't followed up on its own.
+        if (key is "obesity" or "breast-cancer" or "colon-cancer" or "prostate-cancer" or "opioid") return false;
+        var every = key switch { "diabetes" => 3, "hypertension" or "ckd" or "alzheimers" => 6, "depression" or "anxiety" or "alcohol" => 3, _ => 12 };
         var last = _lastFollowUp.GetValueOrDefault(key, c.Onset);
         if (month < last.AddMonths(every - early).AddDays(-20)) return false;
         if (early > 0) return true;
         if (rec.CoverageOn(DateOnly.FromDateTime(month)) == null && r.Chance(0.5)) return false;
-        return r.Chance(0.85);
+        // No way to get there: a quarter of visits are missed.
+        return r.Chance(p.Household.NoTransport ? 0.62 : 0.85);
     }
 
     private void FollowUp(Condition c, Encounter e)
@@ -648,6 +683,15 @@ internal sealed class Life
                 break;
             case "depression":
                 Observe(e, "survey", Codes.Phq9, Phq9(e.Start));
+                break;
+            case "anxiety":
+                Observe(e, "survey", Codes.Gad7, Gad7(e.Start));
+                break;
+            case "alcohol":
+                Observe(e, "survey", Codes.AuditC, AuditCScore(e.Start));
+                break;
+            case "alzheimers":
+                Observe(e, "survey", Codes.Moca, MocaScore(e.Start));
                 break;
         }
     }
@@ -684,7 +728,7 @@ internal sealed class Life
     private void Sick(ConditionKind kind, DateTime when)
     {
         var urgent = kind == Codes.AnkleSprain || r.Chance(0.25);
-        var e = kind == Codes.AnkleSprain && r.Chance(0.3)
+        var e = (kind == Codes.AnkleSprain && r.Chance(0.3)) || r.Chance(p.Household.HousingUnstable ? 0.25 : 0.07)
             ? Visit(EncounterKind.Emergency, when.AddHours(r.Next(2, 6)), Codes.EmergencyVisit, kind.Icd10, r.Pick(pv.EmergencyDoctors), pv.Hospital, TimeSpan.FromMinutes(150))
             : urgent
             ? Visit(EncounterKind.Urgent, when.AddHours(r.Next(0, 3)), Codes.UrgentVisit, kind.Icd10, r.Pick(pv.FamilyDoctors), pv.UrgentCare, TimeSpan.FromMinutes(50))
@@ -698,6 +742,11 @@ internal sealed class Life
         _fever = false;
         Dx(e, kind.Icd10);
         Bill(e, e.Kind == EncounterKind.Emergency ? "99283" : urgent && kind == Codes.AnkleSprain ? "99214" : "99213");
+        if (e.Kind == EncounterKind.Emergency)
+        {
+            if (kind == Codes.AnkleSprain) Emergency(e, "99283", ("0320", "73610"));
+            else Emergency(e, "99283");
+        }
         switch (kind.Key)
         {
             case "strep":
@@ -734,6 +783,7 @@ internal sealed class Life
         Bill(ed, "99284");
         Procedure(ed, Codes.Electrocardiogram, when.AddMinutes(10), mi);
         ed.Lines.Add(Codes.Line("93000", [1]));
+        Emergency(ed, "99284", ("0730", "93005"), ("0300", "84484"), ("0300", "85025"), ("0300", "80048"));
         Panel(ed, Codes.TroponinPanel, mi.Icd10, [(Codes.Troponin, Math.Max(0.3m, (decimal)Math.Round(r.Normal(3.2, 1.2), 2)))]);
         BloodCount(ed, mi.Icd10);
         MetabolicPanel(ed, mi.Icd10);
@@ -751,6 +801,12 @@ internal sealed class Life
         Procedure(stay, Codes.CoronaryStent, rec.Procedures[^1].When.AddMinutes(40), mi);
         stay.Lines.Add(Codes.Line("92928", [1]));
         stay.Lines.Add(Codes.Line("99238", [1]));
+        Stay(stay, Codes.DrgStent, "1", "1", [Codes.PcsStent, Codes.PcsCath], ("0200", null, 1), ("0120", null, Math.Max(1, days - 1)), ("0481", "93458", 1), ("0278", null, 1), ("0250", null, 1));
+        if (r.Chance(0.04))
+        {
+            Die(stay.End, stay);
+            return;
+        }
         mi.Resolved = when.AddDays(28) <= asOf ? when.AddDays(28) : null;
         Prescribe(Codes.Aspirin, "Take 1 tablet by mouth once a day", mi, stay, stay.End);
         Prescribe(Codes.Clopidogrel, "Take 1 tablet by mouth once a day for 12 months", mi, stay, stay.End, 365);
@@ -766,7 +822,7 @@ internal sealed class Life
         foreach (var w in visits.Where(w => Math.Abs(weeks - w) < 2.2))
         {
             var when = Day(since.AddDays(w * 7 - 3), 0);
-            if (when > asOf || rec.Encounters.Any(x => x.Kind == EncounterKind.Prenatal && Math.Abs((x.Start - when).TotalDays) < 10)) continue;
+            if (!Alive(when) || when >= _dueDate || rec.Encounters.Any(x => x.Kind == EncounterKind.Prenatal && Math.Abs((x.Start - when).TotalDays) < 10)) continue;
             var e = Visit(EncounterKind.Prenatal, when, Codes.PrenatalVisit, Codes.Pregnancy.Icd10, pv.Obstetrician, rec.Clinic, TimeSpan.FromMinutes(30));
             Vitals(e);
             Dx(e, Codes.Pregnancy.Icd10);
@@ -777,12 +833,13 @@ internal sealed class Life
             }
             // Prenatal visits are part of the global obstetric fee, billed with the delivery; labs are billed on their own.
         }
-        var due = since.AddDays(273 + r.Next(-7, 8));
+        var due = _dueDate!.Value;
         if (due.Year != month.Year || due.Month != month.Month) return;
         _pregnantSince = null;
+        _dueDate = null;
         _lastBirth = due;
-        if (due > asOf.AddDays(-3)) return;
-        var delivery = Visit(EncounterKind.Inpatient, due.Date.AddHours(r.Next(0, 24)), Codes.Admission, Codes.Delivery, pv.Obstetrician, pv.Hospital, TimeSpan.FromDays(2));
+        if (due > asOf.AddDays(-2)) return;
+        var delivery = Visit(EncounterKind.Inpatient, due, Codes.Admission, Codes.Delivery, pv.Obstetrician, pv.Hospital, TimeSpan.FromDays(2));
         Vitals(delivery);
         Dx(delivery, Codes.Delivery);
         Dx(delivery, Codes.LiveBirth);
@@ -791,6 +848,7 @@ internal sealed class Life
         Procedure(delivery, Codes.Delivered, delivery.Start.AddHours(6), pregnancy);
         delivery.Lines.Add(Codes.Line("59400", [1, 2]));
         Prescribe(Codes.Ibuprofen, "Take 2 tablets by mouth every 6 hours as needed for pain", pregnancy, delivery, delivery.End, 10);
+        Stay(delivery, Codes.DrgDelivery, "1", "1", [Codes.PcsDelivery], ("0720", null, 1), ("0250", null, 1));
     }
 
     private void Procedure(Encounter e, Code code, DateTime when, Condition? reason = null) =>
@@ -859,7 +917,8 @@ internal sealed class Life
         var pointer = Dx(e, dx);
         var cpt = panel.Value switch
         {
-            "4548-4" => "83036", "51990-0" => "80048", "24331-1" => "80061", "58410-2" => "85025", "10839-9" => "84484", "9318-7" => "82043", _ => null,
+            "4548-4" => "83036", "51990-0" => "80048", "24331-1" => "80061", "58410-2" => "85025", "10839-9" => "84484", "9318-7" => "82043",
+            "2857-1" => "84153", "2039-6" => "82378", _ => null,
         };
         if (panel != Codes.MicroalbuminPanel && !e.Lines.Any(l => l.Service.Value == "36415")) e.Lines.Add(Codes.Line("36415", [pointer]));
         if (cpt != null) e.Lines.Add(Codes.Line(cpt, [pointer]));
@@ -988,7 +1047,7 @@ internal sealed class Life
     {
         if (!_chronic.TryGetValue(Codes.Diabetes.Key, out var dm) || !dm.ActiveOn(t))
             return 5.0 + 0.008 * AgeAt(t) + (Bmi(t) - 25) * 0.02 + _a1cOffset * 0.3 + r.Normal(0, 0.12);
-        var untreated = 8.4 + _a1cOffset;
+        var untreated = 8.4 + _a1cOffset + (p.Household.FoodInsecure ? 0.4 : 0);
         if (!_drugs.TryGetValue(Codes.Metformin.Value, out var met) || !met.ActiveOn(t)) return untreated + r.Normal(0, 0.2);
         var target = 7.0 + _a1cOffset * 0.6;
         var months = (t - met.Start).TotalDays / 30.4;
@@ -1027,7 +1086,7 @@ internal sealed class Life
     {
         var deductibles = new Dictionary<(Coverage, int), decimal>();
         var number = 0;
-        foreach (var e in rec.Encounters.Where(e => e.Lines.Count > 0))
+        foreach (var e in rec.Encounters.Where(e => e.Lines.Count > 0 || e.FacilityLines.Count > 0))
         {
             var coverage = e.Coverage;
             var lapsed = false;
@@ -1038,34 +1097,49 @@ internal sealed class Life
                 coverage = _lapsed;
                 lapsed = true;
             }
-            var submitted = DateOnly.FromDateTime(e.End).AddDays(r.Next(1, 6));
-            if (submitted > s.AsOf) continue;
-            var claim = new Claim
+            // The practitioner's claim (837P), then the hospital's (837I), which takes a little longer to send.
+            foreach (var institutional in new[] { false, true })
             {
-                Id = r.Uuid(), Number = $"{rec.Number:D6}{++number:D4}", Encounter = e, Coverage = coverage, Submitted = submitted,
-                PayerClaimNumber = r.Digits(13),
-            };
-            rec.Claims.Add(claim);
-            // When the payer decides; the payment goes out on the Friday after (Payments.Assign groups the checks).
-            var decided = submitted.AddDays(r.Next(9, 24));
-            var friday = decided.AddDays(((int)DayOfWeek.Friday - (int)decided.DayOfWeek + 7) % 7);
-            if (friday > s.AsOf)
-            {
-                claim.Status = ClaimStatus.Pending;
-                continue;
+                if ((institutional ? e.FacilityLines : e.Lines).Count == 0) continue;
+                var submitted = DateOnly.FromDateTime(e.End).AddDays(r.Next(1, 6) + (institutional ? r.Next(2, 9) : 0));
+                if (submitted > s.AsOf) continue;
+                var claim = new Claim
+                {
+                    Id = r.Uuid(), Number = $"{rec.Number:D6}{++number:D4}", Encounter = e, Coverage = coverage, Submitted = submitted,
+                    PayerClaimNumber = r.Digits(13), Institutional = institutional,
+                };
+                rec.Claims.Add(claim);
+                // When the payer decides; the payment goes out on the Friday after (Payments.Assign groups the checks).
+                var decided = submitted.AddDays(r.Next(9, 24) + (institutional && e.IsInpatient ? r.Next(5, 15) : 0));
+                var friday = decided.AddDays(((int)DayOfWeek.Friday - (int)decided.DayOfWeek + 7) % 7);
+                if (friday > s.AsOf)
+                {
+                    claim.Status = ClaimStatus.Pending;
+                    continue;
+                }
+                claim.Paid = friday;
+                Adjudicate(claim, lapsed, deductibles, institutional && _noAuth.Contains(e));
             }
-            claim.Paid = friday;
-            Adjudicate(claim, lapsed, deductibles);
         }
     }
 
-    private void Adjudicate(Claim claim, bool lapsed, Dictionary<(Coverage, int), decimal> deductibles)
+    /// <summary>Medicare Part A's deductible for a hospital stay (one benefit period).</summary>
+    private const decimal PartADeductible = 1676m;
+
+    private void Adjudicate(Claim claim, bool lapsed, Dictionary<(Coverage, int), decimal> deductibles, bool noAuth)
     {
         var lines = claim.Lines;
+        var e = claim.Encounter;
+        var drg = claim.Institutional && e.IsInpatient && e.Drg != null ? Codes.Drgs.First(d => d.Code == e.Drg) : null;
         void Deny(string carc)
         {
             claim.Status = ClaimStatus.Denied;
             claim.DenialReason = carc;
+            if (drg != null)
+            {
+                claim.ClaimAdjustments.Add(new Adjustment("CO", carc, claim.Charge));
+                return;
+            }
             foreach (var l in lines)
             {
                 l.Allowed = 0;
@@ -1078,9 +1152,49 @@ internal sealed class Life
             Deny("27");
             return;
         }
+        if (noAuth)
+        {
+            Deny("197");
+            return;
+        }
         if (r.Chance(s.DenialRate * 0.45))
         {
             Deny(r.Chance(0.6) ? "16" : "50");
+            return;
+        }
+        var c = claim.Coverage;
+        var year = claim.Encounter.Start.Year;
+        var left = deductibles.TryGetValue((c, year), out var d) ? d : c.Deductible;
+        if (drg != null)
+        {
+            // A stay is paid by its DRG: a rate for the payer times the DRG's weight, whatever was charged.
+            var rate = c.Payer.Kind switch { PayerKind.Medicare => 6800m, PayerKind.Medicaid => 5600m, _ => 11500m };
+            var allowed = Math.Min(claim.Charge, Math.Round(drg.Weight * rate, 2));
+            claim.ClaimAllowed = allowed;
+            if (claim.Charge > allowed) claim.ClaimAdjustments.Add(new Adjustment("CO", Codes.Contractual, claim.Charge - allowed));
+            var owed = allowed;
+            if (c.Payer.Kind == PayerKind.Medicare)
+            {
+                var ded = Math.Min(PartADeductible, owed);
+                if (ded > 0) claim.ClaimAdjustments.Add(new Adjustment("PR", Codes.Deductible, ded));
+                owed -= ded;
+            }
+            else if (c.Payer.Kind == PayerKind.Commercial)
+            {
+                if (left > 0 && owed > 0)
+                {
+                    var ded = Math.Min(left, owed);
+                    claim.ClaimAdjustments.Add(new Adjustment("PR", Codes.Deductible, ded));
+                    owed -= ded;
+                    left -= ded;
+                }
+                var coins = Math.Min(Math.Round(owed * c.Coinsurance, 2), 3000m);
+                if (coins > 0) claim.ClaimAdjustments.Add(new Adjustment("PR", Codes.Coinsurance, coins));
+                owed -= coins;
+                deductibles[(c, year)] = left;
+            }
+            claim.ClaimPaid = owed;
+            claim.Status = ClaimStatus.Paid;
             return;
         }
         ClaimLine? deniedLine = null;
@@ -1094,12 +1208,18 @@ internal sealed class Life
             if (deniedLine == null && lines.FirstOrDefault(l => l.Service.Value is "83036" or "80061" or "85025") is { } lab)
                 (deniedLine, lineReason) = (lab, "50");
         }
-        var c = claim.Coverage;
-        var ratio = c.Payer.Kind switch { PayerKind.Medicare => 0.42m, PayerKind.Medicaid => 0.36m, _ => 0.62m };
-        var year = claim.Encounter.Start.Year;
-        var left = deductibles.TryGetValue((c, year), out var d) ? d : c.Deductible;
+        var ratio = (c.Payer.Kind, claim.Institutional) switch
+        {
+            (PayerKind.Medicare, false) => 0.42m, (PayerKind.Medicaid, false) => 0.36m, (_, false) => 0.62m,
+            (PayerKind.Medicare, true) => 0.33m, (PayerKind.Medicaid, true) => 0.28m, _ => 0.52m,
+        };
+        // A commercial plan's copay: the ER's on the hospital's claim, the rest on the practitioner's.
         var copayDue = c.Payer.Kind == PayerKind.Commercial
-            ? claim.Encounter.Kind switch { EncounterKind.Emergency => 250m, EncounterKind.Urgent => 75m, EncounterKind.Inpatient => 0m, _ => c.Copay }
+            ? (claim.Encounter.Kind, claim.Institutional) switch
+            {
+                (EncounterKind.Emergency, true) => 250m, (EncounterKind.Emergency, false) => 0m, (_, true) => 0m,
+                (EncounterKind.Urgent, _) => 75m, (EncounterKind.Inpatient or EncounterKind.Outpatient, _) => 0m, _ => c.Copay,
+            }
             : 0m;
         foreach (var l in lines)
         {

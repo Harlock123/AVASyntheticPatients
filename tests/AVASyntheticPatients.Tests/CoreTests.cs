@@ -81,12 +81,13 @@ public sealed class CoreTests
         Assert.NotEmpty(treated);
         Assert.True(treated.Count(a => a[^1].Value < a[0].Value) >= treated.Count * 0.8, "HbA1c should fall on metformin for most.");
         // Turning 65 brings Medicare from the first of the birthday month.
-        foreach (var p in pop.Patients.Where(p => p.Person.AgeOn(Pop.AsOf) >= 66 && p.Person.AgeOn(Pop.AsOf) < 74))
+        foreach (var p in pop.Patients.Where(p => p.Person.AgeOn(Pop.AsOf) >= 66 && p.Person.AgeOn(Pop.AsOf) < 74 && p.Person.Deceased == null))
         {
             var medicare = Assert.Single(p.Coverages, c => c.Payer.Kind == PayerKind.Medicare);
             var sixtyFive = p.Person.BirthDate.AddYears(65);
             Assert.Equal(new DateOnly(sixtyFive.Year, sixtyFive.Month, 1), medicare.Start);
-            Assert.All(p.Coverages.Where(c => c != medicare), c => Assert.True(c.End < medicare.Start));
+            Assert.All(p.Coverages.Where(c => c != medicare && !c.PharmacyOnly), c => Assert.True(c.End < medicare.Start));
+            Assert.All(p.Coverages.Where(c => c.PharmacyOnly), c => Assert.True(c.Start >= medicare.Start));
         }
         // A baby born in the record gets hepatitis B at the newborn visit and the 2-month vaccines.
         var baby = pop.Patients.First(p => p.Person.BirthDate > Pop.AsOf.AddYears(-3) && p.Person.BirthDate < Pop.AsOf.AddMonths(-4));
@@ -119,7 +120,9 @@ public sealed class CoreTests
         Assert.Contains(claims, c => c.Status == ClaimStatus.Pending);
         foreach (var c in claims.Where(c => c.Status != ClaimStatus.Pending))
         {
-            foreach (var l in c.Lines) Assert.Equal(l.Charge, l.Paid + l.Adjustments.Sum(a => a.Amount));
+            // A line adds up; a stay paid by its DRG adds up as a whole.
+            if (c.ClaimAdjustments.Count > 0) Assert.Equal(c.Charge, c.ClaimPaid + c.ClaimAdjustments.Sum(a => a.Amount));
+            else foreach (var l in c.Lines) Assert.Equal(l.Charge, l.Paid + l.Adjustments.Sum(a => a.Amount));
             Assert.True(c.Paid!.Value.DayOfWeek == DayOfWeek.Friday && c.Paid <= Pop.AsOf);
             Assert.NotNull(c.Check);
         }
@@ -196,7 +199,7 @@ public sealed class CoreTests
         HashSet<string> Segments(string transaction, string id) =>
             files.Where(f => f.Transaction == transaction).SelectMany(f => f.Text.Split("~\n")).Where(x => x.StartsWith(id + "*", StringComparison.Ordinal))
                 .Select(x => string.Join('*', x.Split('*').Take(id == "CLM" ? 3 : 5))).ToHashSet();
-        var clm = Segments("837P", "CLM");
+        var clm = Segments("837P", "CLM").Concat(Segments("837I", "CLM")).ToHashSet();
         var clp = Segments("835", "CLP");
         foreach (var c in pop.Claims)
         {
@@ -224,7 +227,7 @@ public sealed class CoreTests
     {
         var pop = Pop.Make(40);
         var tables = new CsvWriter(pop).Tables().ToDictionary(t => t.Title);
-        Assert.Equal(11, tables.Count);
+        Assert.Equal(15, tables.Count);
         Assert.Equal(40, tables["patients"].Rows.Count);
         Assert.Equal(pop.Claims.Count(), tables["claims"].Rows.Count);
         var encounters = tables["encounters"].Rows.Select(r => r[0]).ToHashSet();

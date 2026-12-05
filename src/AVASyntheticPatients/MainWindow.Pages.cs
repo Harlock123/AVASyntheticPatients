@@ -145,18 +145,28 @@ public sealed partial class MainWindow
         var person = p.Person;
         inl.Add(new Run($"{p.Number}. {person.Name}") { FontSize = 16, FontWeight = FontWeight.Bold, Foreground = Look.Text });
         inl.Add(new LineBreak());
+        if (person.Deceased is { } died) Line($"Died {died:yyyy-MM-dd} at {person.AgeOn(DateOnly.FromDateTime(died))}", Look.Warning);
         Line($"{person.Sex}, {person.AgeOn(today)} (born {person.BirthDate:yyyy-MM-dd}) · MRN {person.Mrn} · SSN {person.Ssn}", Look.Dim);
-        Line($"{person.Address.Line}, {person.Address.City}, {person.Address.State} {person.Address.Zip} · {person.Phone} · {person.Email}", Look.Dim);
+        Line($"{person.Address.Line}, {person.Address.City}, {person.Address.State} {person.Address.Zip} · {person.Phone}{(person.Email.Length > 0 ? " · " + person.Email : "")}", Look.Dim);
         Line($"{person.Race.Display}, {person.Ethnicity.Display} · {(person.Language == "es" ? "Spanish" : "English")} · {p.SmokingStatus.Display}", Look.Dim);
         Line($"Dr. {p.Pcp.Name} ({p.Pcp.Specialty}), {p.Clinic.Name}", Look.Dim);
+        var h = person.Household;
+        Head($"HOUSEHOLD ({h.Kind.Replace('-', ' ')}, {h.Income.ToString().ToLowerInvariant()} income)");
+        foreach (var m in h.Members.Where(m => m.Index != person.MemberIndex))
+            Line($"{m.Name} · {m.Role} · born {m.BirthDate:yyyy-MM-dd}{(m.Number is { } n && n <= pop.Patients.Count ? $" · patient {n}" : "")}", Look.Dim);
+        if (h.Members.Count == 1) Line("Lives alone.", Look.Dim);
+        var needs = p.Conditions.Where(c => c.Category == "health-concern").Select(c => c.Snomed.Display).ToList();
+        if (needs.Count > 0) Line($"Social needs: {string.Join(", ", needs)}", Look.Warning);
         Head("INSURANCE");
-        foreach (var c in p.Coverages) Line($"{c.Payer.Name}, {c.Plan} · member {c.MemberId} · {c.Start:yyyy-MM-dd} to {(c.End is { } e ? e.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "now")}");
+        foreach (var c in p.Coverages)
+            Line($"{c.Payer.Name}, {c.Plan} · member {c.MemberId}{(c.Subscriber is { } sub ? $" ({c.Relationship} of {sub.Name})" : "")} · {c.Start:yyyy-MM-dd} to {(c.End is { } e ? e.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "now")}");
         if (p.Coverages.Count == 0) Line("Uninsured: visits are self-pay.", Look.Dim);
         Head("PROBLEMS");
-        foreach (var c in p.Conditions.Where(c => c.Chronic || c.Snomed == Codes.HeartAttack.Snomed || c.Snomed == Codes.Pregnancy.Snomed))
+        static bool Major(Condition c) => Codes.Kind(c.Snomed)?.Key is "nstemi" or "pregnancy" or "stroke" or "hip-fracture";
+        foreach (var c in p.Conditions.Where(c => (c.Chronic && c.Category == null) || Major(c)))
             Line($"{c.Snomed.Display} ({c.Icd10.Value}) · {D(c.Onset)}{(c.Resolved is { } r && r <= asOf ? $" to {D(r)}" : "")}", c.ActiveOn(asOf) ? Look.Text : Look.Dim);
-        var acute = p.Conditions.Count(c => !c.Chronic && c.Snomed != Codes.HeartAttack.Snomed && c.Snomed != Codes.Pregnancy.Snomed);
-        if (acute > 0) Line($"and {acute} acute illness{(acute == 1 ? "" : "es")} (colds, strep, ear infections, sprains)", Look.Dim);
+        var acute = p.Conditions.Count(c => !c.Chronic && !Major(c));
+        if (acute > 0) Line($"and {acute} acute illness{(acute == 1 ? "" : "es")} or injur{(acute == 1 ? "y" : "ies")} (colds, strep, ear infections, sprains, broken wrists)", Look.Dim);
         Head("MEDICATIONS");
         foreach (var m in p.Medications.Where(m => !m.Course)) Line($"{m.Drug.Display} · {m.StatusOn(asOf)} · since {D(m.Start)}", m.ActiveOn(asOf) ? Look.Text : Look.Dim);
         if (p.Allergies.Count > 0)
@@ -168,11 +178,15 @@ public sealed partial class MainWindow
         Line(string.Join(" · ", p.Immunizations.GroupBy(i => i.Vaccine.Display).Select(g => $"{g.Key} ×{g.Count()}")), Look.Text);
         Head("CLAIMS");
         var claims = p.Claims;
-        Line($"{claims.Count} claims: {claims.Count(c => c.Status == ClaimStatus.Paid)} paid, {claims.Count(c => c.Status == ClaimStatus.Denied)} denied, {claims.Count(c => c.Status == ClaimStatus.Pending)} pending · charged {claims.Sum(c => c.Charge):N2}, paid {claims.Sum(c => c.PaidAmount):N2}, patient owed {claims.Sum(c => c.PatientResponsibility):N2}");
+        Line($"{claims.Count} claims ({claims.Count(c => c.Institutional)} the hospital's): {claims.Count(c => c.Status == ClaimStatus.Paid)} paid, {claims.Count(c => c.Status == ClaimStatus.Denied)} denied, {claims.Count(c => c.Status == ClaimStatus.Pending)} pending · charged {claims.Sum(c => c.Charge):N2}, paid {claims.Sum(c => c.PaidAmount):N2}, patient owed {claims.Sum(c => c.PatientResponsibility):N2}");
+        if (p.Authorizations.Count > 0) Line($"{p.Authorizations.Count} prior authorization{(p.Authorizations.Count == 1 ? "" : "s")}", Look.Dim);
+        var fills = p.Fills.Where(f => f.Status != "rejected").ToList();
+        if (fills.Count > 0)
+            Line($"{fills.Count} prescriptions filled ({fills.Count(f => f.Status == "cash")} cash, {p.Fills.Count(f => f.Status == "rejected")} rejected first) · plan paid {fills.Sum(f => f.PlanPaid):N2}, patient paid {fills.Sum(f => f.PatientPay):N2}");
 
         VisitList.ItemsSource = p.Encounters.AsEnumerable().Reverse().Select(e =>
         {
-            var claim = p.Claims.FirstOrDefault(c => c.Encounter == e);
+            var claim = p.Claims.FirstOrDefault(c => c.Encounter == e && !c.Institutional) ?? p.Claims.FirstOrDefault(c => c.Encounter == e);
             var denied = claim != null && (claim.Status == ClaimStatus.Denied || claim.Lines.Any(l => l.Adjustments.Any(a => a.Group == "CO" && a.Reason != Codes.Contractual)));
             var billing = claim == null ? (e.Lines.Count > 0 && e.Coverage == null ? "self-pay" : "") : claim.Status switch
             {
@@ -229,7 +243,7 @@ public sealed partial class MainWindow
         var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(10), Children = { CheckButton, CheckVerdict } };
         var hint = new TextBlock
         {
-            Text = "Makes every file the formats ticked on the left would write, and checks them: FHIR against the R4 definitions and invariants (AVA FHIR Explorer's validator); HL7 v2 messages' structure, codes and values; X12 envelopes, segment counts, HL hierarchy, NPI check digits, every 837 claim adding up to its lines and every 835 balancing to the cent.",
+            Text = "Makes every file the formats ticked on the left would write, and checks them: FHIR against the R4 definitions and invariants (AVA FHIR Explorer's validator); HL7 v2 messages' structure, codes and values; X12 envelopes, segment counts, HL hierarchy, NPI check digits, every 837P and 837I claim adding up to its lines, every 835 balancing to the cent (by line, or by claim for a stay paid by its DRG), 834 members complete and 277CA totals right; NCPDP headers, NDCs and pricing; C-CDA headers, templates and sections.",
             Foreground = Look.Dim, FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(10, 0, 10, 6),
         };
         var top = new StackPanel { Children = { bar, hint } };
@@ -297,16 +311,20 @@ public sealed partial class MainWindow
         string N(int n) => n.ToString("N0", CultureInfo.InvariantCulture);
         void Chart(string title, IEnumerable<(string Label, double Value, string Text)> bars) =>
             StatisticsPanel.Children.Add(new BarChart { Title = title, Bars = bars.Select(b => (b.Label, b.Value, b.Text, (double?)null)).ToList(), Width = 400, Margin = new Thickness(6) });
-        Chart($"Ages ({N(st.Patients)} patients, {st.Female * 100.0 / Math.Max(1, st.Patients):0}% female)", st.Ages.Select(a => (a.Band, (double)a.Count, N(a.Count))));
-        Chart("Chronic conditions among adults", st.Conditions.Select(c => (c.Condition.Snomed.Display, c.AdultShare * 100, $"{c.AdultShare * 100:0.0}% ({N(c.AdultsWithIt)})")));
+        Chart($"Ages ({N(st.Patients)} patients in {N(st.Households)} households, {st.Female * 100.0 / Math.Max(1, st.Patients):0}% female)", st.Ages.Select(a => (a.Band, (double)a.Count, N(a.Count))));
+        Chart("Long-term conditions among adults", st.Conditions.Select(c => (c.Condition.Snomed.Display, c.AdultShare * 100, $"{c.AdultShare * 100:0.0}% ({N(c.AdultsWithIt)})")));
         Chart("Insurance today", st.Payers.Select(p => (p.Payer, (double)p.Count, N(p.Count))));
         Chart($"Visits ({N(st.Encounters.Sum(e => e.Count))})", st.Encounters.Select(e => (e.Kind.ToString(), (double)e.Count, N(e.Count))));
+        Chart("Events", st.Events.Select(e => (e.Event, (double)e.Count, N(e.Count))));
+        Chart("Social needs found by screening", st.SocialNeeds.Select(n => (n.Need.Snomed.Display, (double)n.Count, N(n.Count))));
         Chart("Records", [("Observations", st.Observations, N(st.Observations)), ("Medications", st.Medications, N(st.Medications)), ("Immunizations", st.Immunizations, N(st.Immunizations)),
-            ("Heart attacks", st.HeartAttacks, N(st.HeartAttacks)), ("Births", st.Births, N(st.Births))]);
-        Chart($"Claims ({N(st.Claims.Sum(c => c.Count))})", st.Claims.Select(c => (c.Status.ToString(), (double)c.Count, N(c.Count))).Append(("Paid, a line denied", st.LinesDenied, N(st.LinesDenied))));
-        if (st.Denials.Count > 0) Chart("Denials by reason (lines)", st.Denials.Select(d => (Cut(d.Reason, 26), (double)d.Count, N(d.Count))));
+            ("Notes", st.Notes, N(st.Notes)), ("Prior authorizations", st.Authorizations, N(st.Authorizations))]);
+        Chart($"Claims ({N(st.Claims.Sum(c => c.Count))}, {N(st.HospitalClaims)} the hospital's)", st.Claims.Select(c => (c.Status.ToString(), (double)c.Count, N(c.Count))).Append(("Paid, a line denied", st.LinesDenied, N(st.LinesDenied))));
+        if (st.Denials.Count > 0) Chart("Denials by reason", st.Denials.Select(d => (Cut(d.Reason, 26), (double)d.Count, N(d.Count))));
+        Chart($"Prescriptions filled ({N(st.Fills.Sum(f => f.Count))})", st.Fills.Select(f => (f.Status, (double)f.Count, N(f.Count))));
         Chart("Money", [("Charged", (double)st.Charged, st.Charged.ToString("N0", CultureInfo.InvariantCulture)), ("Allowed", (double)st.Allowed, st.Allowed.ToString("N0", CultureInfo.InvariantCulture)),
-            ("Paid by payers", (double)st.Paid, st.Paid.ToString("N0", CultureInfo.InvariantCulture)), ("Owed by patients", (double)st.PatientOwes, st.PatientOwes.ToString("N0", CultureInfo.InvariantCulture))]);
+            ("Paid by payers", (double)st.Paid, st.Paid.ToString("N0", CultureInfo.InvariantCulture)), ("Owed by patients", (double)st.PatientOwes, st.PatientOwes.ToString("N0", CultureInfo.InvariantCulture)),
+            ("Paid by drug plans", (double)st.PharmacyPaid, st.PharmacyPaid.ToString("N0", CultureInfo.InvariantCulture))]);
     }
 
     private async Task ExportStatistics()

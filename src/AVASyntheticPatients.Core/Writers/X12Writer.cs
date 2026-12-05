@@ -3,16 +3,19 @@ using System.Text;
 
 namespace AVASyntheticPatients.Core.Writers;
 
-/// <summary>An X12 file the writer made: which transaction, for which payer, and its text.</summary>
+/// <summary>An X12 file the writer made: which transaction (837P, 837I, 835, 270, 271, 276, 277, 278, 278R, 277CA, 834), for which payer, and its text.</summary>
 public sealed record X12File(string Transaction, Payer Payer, string Text);
 
 /// <summary>
-/// HIPAA X12 005010 from a population, a file per payer for each transaction: 837P (005010X222A1) claims, a
-/// transaction set for each week's submissions; 835 (005010X221A1) remittances, one for each payment (a payer's check
-/// to one provider), balanced to the cent; and 270/271 (005010X279A1) eligibility questions and answers for everyone
-/// the payer covers or covered in the last year, as of the generator's "today". Segments end with ~ and a line break.
+/// HIPAA X12 005010 from a population, a file per payer for each transaction: 837P (005010X222A1) and 837I
+/// (005010X223A2) claims, a transaction set for each week's submissions; 277CA (005010X214) acknowledgments of them;
+/// 835 (005010X221A1) remittances, one for each payment (a payer's check to one provider), balanced to the cent;
+/// 270/271 (005010X279A1) eligibility for everyone the payer covers or covered in the last year; 276/277 (005010X212)
+/// status of the claims still open or lately sent; 278 (005010X217) prior authorization requests and responses; and
+/// 834 (005010X220A1) enrollment, the members each sponsor added and ended, month by month. Segments end with ~ and a
+/// line break. Medicare Part D plans take no X12 (their claims are NCPDP).
 /// </summary>
-public sealed class X12Writer(Population population)
+public sealed partial class X12Writer(Population population)
 {
     private const string Submitter = "AVA SYNTHETIC CLEARINGHOUSE";
     private const string SubmitterId = "AVASYNTH";
@@ -22,23 +25,77 @@ public sealed class X12Writer(Population population)
     public IEnumerable<X12File> All(IEnumerable<PatientRecord>? patients = null)
     {
         var chosen = (patients ?? population.Patients).ToList();
-        foreach (var payer in population.Providers.Payers)
+        foreach (var payer in population.Providers.MedicalPayers)
         {
             if (Claims837(payer, chosen) is { } claims) yield return claims;
+            if (Claims837I(payer, chosen) is { } facility) yield return facility;
+            if (Acknowledgments(payer, chosen) is { } ack) yield return ack;
             if (Remittance835(payer, chosen) is { } remit) yield return remit;
             if (Eligibility(payer, chosen) is (X12File q, X12File a))
             {
                 yield return q;
                 yield return a;
             }
+            if (StatusInquiry(payer, chosen) is (X12File sq, X12File sa))
+            {
+                yield return sq;
+                yield return sa;
+            }
+            if (Authorizations(payer, chosen) is (X12File aq, X12File aa))
+            {
+                yield return aq;
+                yield return aa;
+            }
+            if (Enrollment(payer, chosen) is { } enrolment) yield return enrolment;
         }
     }
+
+    /// <summary>The patient whose claim it is.</summary>
+    private static PatientRecord Owner(IReadOnlyList<PatientRecord> patients, Claim c) => patients.First(x => x.Claims.Contains(c));
+
+    /// <summary>
+    /// The subscriber loop (2000B/2010BA) of a claim, and the patient loop (2000C/2010CA) when the patient is a
+    /// dependent. Returns the HL number the claim goes under.
+    /// </summary>
+    private static int Insured(Transaction t, ref int hl, int parent, Person p, Coverage c, Payer payer, string filing)
+    {
+        var self = c.Relationship == "self" || c.Subscriber == null;
+        var subscriber = ++hl;
+        t.Add("HL", N(subscriber), N(parent), "22", self ? "0" : "1");
+        t.Add("SBR", "P", self ? "18" : "", c.Group ?? "", "", "", "", "", "", filing);
+        if (self)
+        {
+            t.Add("NM1", "IL", "1", Up(p.Family), Up(p.Given), p.Middle[..1], "", "", "MI", c.MemberId);
+            t.Add("N3", Up(p.Address.Line));
+            t.Add("N4", Up(p.Address.City), p.Address.State, p.Address.Zip);
+            t.Add("DMG", "D8", D(p.BirthDate), p.Sex == Sex.Female ? "F" : "M");
+            t.Add("NM1", "PR", "2", Up(payer.Name), "", "", "", "", "PI", payer.PayerId);
+            return subscriber;
+        }
+        var s = c.Subscriber!;
+        t.Add("NM1", "IL", "1", Up(s.Family), Up(s.Given), s.Middle[..1], "", "", "MI", c.SubscriberId);
+        t.Add("N3", Up(p.Address.Line));
+        t.Add("N4", Up(p.Address.City), p.Address.State, p.Address.Zip);
+        t.Add("DMG", "D8", D(s.BirthDate), s.Sex == Sex.Female ? "F" : "M");
+        t.Add("NM1", "PR", "2", Up(payer.Name), "", "", "", "", "PI", payer.PayerId);
+        var patient = ++hl;
+        t.Add("HL", N(patient), N(subscriber), "23", "0");
+        t.Add("PAT", Relationship(c));
+        t.Add("NM1", "QC", "1", Up(p.Family), Up(p.Given), p.Middle[..1]);
+        t.Add("N3", Up(p.Address.Line));
+        t.Add("N4", Up(p.Address.City), p.Address.State, p.Address.Zip);
+        t.Add("DMG", "D8", D(p.BirthDate), p.Sex == Sex.Female ? "F" : "M");
+        return patient;
+    }
+
+    /// <summary>X12's individual relationship code: 18 self, 01 spouse, 19 child.</summary>
+    private static string Relationship(Coverage c) => c.Relationship switch { "spouse" => "01", "child" => "19", _ => "18" };
 
     // ───────────────────────────── 837P ─────────────────────────────
 
     public X12File? Claims837(Payer payer, IReadOnlyList<PatientRecord> patients)
     {
-        var claims = patients.SelectMany(p => p.Claims).Where(c => c.Coverage.Payer == payer).OrderBy(c => c.Submitted).ThenBy(c => c.Number).ToList();
+        var claims = patients.SelectMany(p => p.Claims).Where(c => c.Coverage.Payer == payer && !c.Institutional).OrderBy(c => c.Submitted).ThenBy(c => c.Number).ToList();
         if (claims.Count == 0) return null;
         var f = new Interchange(this, payer.PayerId, "HC", "005010X222A1");
         foreach (var week in claims.GroupBy(c => Monday(c.Submitted)))
@@ -62,15 +119,9 @@ public sealed class X12Writer(Population population)
                 t.Add("REF", "EI", org.Tin);
                 foreach (var c in byProvider)
                 {
-                    var p = patients.First(x => x.Claims.Contains(c)).Person;
+                    var p = Owner(patients, c).Person;
                     var e = c.Encounter;
-                    t.Add("HL", N(++hl), N(billing), "22", "0");
-                    t.Add("SBR", "P", "18", c.Coverage.Group ?? "", "", "", "", "", "", payer.FilingIndicator);
-                    t.Add("NM1", "IL", "1", Up(p.Family), Up(p.Given), p.Middle[..1], "", "", "MI", c.Coverage.MemberId);
-                    t.Add("N3", Up(p.Address.Line));
-                    t.Add("N4", Up(p.Address.City), p.Address.State, p.Address.Zip);
-                    t.Add("DMG", "D8", D(p.BirthDate), p.Sex == Sex.Female ? "F" : "M");
-                    t.Add("NM1", "PR", "2", Up(payer.Name), "", "", "", "", "PI", payer.PayerId);
+                    Insured(t, ref hl, billing, p, c.Coverage, payer, payer.FilingIndicator);
                     t.Add("CLM", c.Number, M(c.Charge), "", "", $"{e.PlaceOfService}:B:1", "Y", "A", "Y", "Y");
                     if (e.IsInpatient) t.Add("DTP", "435", "D8", D(e.Start));
                     t.Add("HI", [.. e.Diagnoses.Select((d, i) => $"{(i == 0 ? "ABK" : "ABF")}:{d.Value.Replace(".", "", StringComparison.Ordinal)}")]);
@@ -117,17 +168,29 @@ public sealed class X12Writer(Population population)
             t.Add("LX", "1");
             foreach (var c in payment.OrderBy(c => c.Number))
             {
-                var p = patients.First(x => x.Claims.Contains(c)).Person;
+                var p = Owner(patients, c).Person;
                 var e = c.Encounter;
-                var filing = payer.Kind switch { PayerKind.Medicare => "MB", PayerKind.Medicaid => "MC", _ => "12" };
-                t.Add("CLP", c.Number, c.Status == ClaimStatus.Denied ? "4" : "1", M(c.Charge), M(c.PaidAmount), M(c.PatientResponsibility), filing, c.PayerClaimNumber!, e.PlaceOfService, "1");
+                var filing = payer.Kind switch { PayerKind.Medicare => c.Institutional && e.IsInpatient ? "MA" : "MB", PayerKind.Medicaid => "MC", _ => "12" };
+                var drg = c.Institutional && e.IsInpatient && e.Drg != null;
+                // CLP08: the place of service on a professional claim, the facility type (the bill type's first two digits) on a hospital's.
+                t.Add("CLP", [c.Number, c.Status == ClaimStatus.Denied ? "4" : "1", M(c.Charge), M(c.PaidAmount), M(c.PatientResponsibility), filing, c.PayerClaimNumber!,
+                    c.Institutional ? c.BillType[1..3] : e.PlaceOfService, "1", .. drg ? new[] { "", e.Drg!.Value } : []]);
                 t.Add("NM1", "QC", "1", Up(p.Family), Up(p.Given), p.Middle[..1], "", "", "MI", c.Coverage.MemberId);
-                t.Add("NM1", "82", "1", Up(e.Practitioner.Family), Up(e.Practitioner.Given), "", "", "", "XX", e.Practitioner.Npi);
+                if (c.Coverage.Subscriber is { } sub) t.Add("NM1", "IL", "1", Up(sub.Family), Up(sub.Given), sub.Middle[..1], "", "", "MI", c.Coverage.SubscriberId);
+                if (!c.Institutional) t.Add("NM1", "82", "1", Up(e.Practitioner.Family), Up(e.Practitioner.Given), "", "", "", "XX", e.Practitioner.Npi);
                 t.Add("DTM", "232", D(e.Start));
                 t.Add("DTM", "233", D(e.End));
+                foreach (var g in c.ClaimAdjustments.GroupBy(a => a.Group))
+                {
+                    var parts = new List<string> { g.Key };
+                    foreach (var a in g) parts.AddRange([a.Reason, M(a.Amount), ""]);
+                    t.Add("CAS", [.. parts]);
+                }
+                if (drg) continue;   // a DRG-paid stay is paid as a whole, with no service lines
                 foreach (var l in c.Lines)
                 {
-                    t.Add("SVC", $"HC:{l.Service.Value}", M(l.Charge), M(l.Paid), "", N(l.Units));
+                    if (l.Hcpcs is { } hcpcs) t.Add("SVC", $"HC:{hcpcs.Value}", M(l.Charge), M(l.Paid), l.Revenue ?? "", N(l.Units));
+                    else t.Add("SVC", $"NU:{l.Revenue}", M(l.Charge), M(l.Paid), "", N(l.Units));
                     t.Add("DTM", "472", D(e.Start));
                     foreach (var g in l.Adjustments.GroupBy(a => a.Group))
                     {
@@ -154,7 +217,7 @@ public sealed class X12Writer(Population population)
     {
         var day = population.Settings.AsOf;
         return patients.Select(p => (p, c: p.Coverages.LastOrDefault(c => c.Payer == payer)))
-            .Where(x => x.c != null && (x.p.Coverages[^1] == x.c || x.c.End >= day.AddYears(-1)))
+            .Where(x => x.c != null && x.p.Person.Deceased == null && (x.c.End == null || x.c.End >= day.AddYears(-1)))
             .Select(x => (x.p.Person, x.c!, x.p.Clinic)).ToList();
     }
 
@@ -185,19 +248,46 @@ public sealed class X12Writer(Population population)
             {
                 hl++;
                 var trace = $"{p.Mrn}{asked:MMdd}";
-                t270.Add("HL", N(hl), "2", "22", "0");
-                t270.Add("TRN", "1", trace, "9" + clinic.Tin);
-                t270.Add("NM1", "IL", "1", Up(p.Family), Up(p.Given), p.Middle[..1], "", "", "MI", c.MemberId);
-                t270.Add("DMG", "D8", D(p.BirthDate), p.Sex == Sex.Female ? "F" : "M");
-                t270.Add("DTP", "291", "D8", D(asked));
-                t270.Add("EQ", "30");
+                var dependent = c.Subscriber is { } sub ? sub : null;
+                if (dependent != null)
+                {
+                    // A dependent: the subscriber first (2000C), then the dependent (2000D), who is asked about.
+                    foreach (var t in new[] { t270, t271 })
+                    {
+                        t.Add("HL", N(hl), "2", "22", "1");
+                        t.Add("NM1", "IL", "1", Up(dependent.Family), Up(dependent.Given), dependent.Middle[..1], "", "", "MI", c.SubscriberId);
+                    }
+                    hl++;
+                    t270.Add("HL", N(hl), N(hl - 1), "23", "0");
+                    t270.Add("TRN", "1", trace, "9" + clinic.Tin);
+                    t270.Add("NM1", "03", "1", Up(p.Family), Up(p.Given), p.Middle[..1]);
+                    t270.Add("DMG", "D8", D(p.BirthDate), p.Sex == Sex.Female ? "F" : "M");
+                    t270.Add("DTP", "291", "D8", D(asked));
+                    t270.Add("EQ", "30");
+                    t271.Add("HL", N(hl), N(hl - 1), "23", "0");
+                    t271.Add("TRN", "2", trace, "9" + clinic.Tin);
+                    t271.Add("NM1", "03", "1", Up(p.Family), Up(p.Given), p.Middle[..1]);
+                    t271.Add("N3", Up(p.Address.Line));
+                    t271.Add("N4", Up(p.Address.City), p.Address.State, p.Address.Zip);
+                    t271.Add("DMG", "D8", D(p.BirthDate), p.Sex == Sex.Female ? "F" : "M");
+                    t271.Add("INS", "N", Relationship(c));
+                }
+                else
+                {
+                    t270.Add("HL", N(hl), "2", "22", "0");
+                    t270.Add("TRN", "1", trace, "9" + clinic.Tin);
+                    t270.Add("NM1", "IL", "1", Up(p.Family), Up(p.Given), p.Middle[..1], "", "", "MI", c.MemberId);
+                    t270.Add("DMG", "D8", D(p.BirthDate), p.Sex == Sex.Female ? "F" : "M");
+                    t270.Add("DTP", "291", "D8", D(asked));
+                    t270.Add("EQ", "30");
 
-                t271.Add("HL", N(hl), "2", "22", "0");
-                t271.Add("TRN", "2", trace, "9" + clinic.Tin);
-                t271.Add("NM1", "IL", "1", Up(p.Family), Up(p.Given), p.Middle[..1], "", "", "MI", c.MemberId);
-                t271.Add("N3", Up(p.Address.Line));
-                t271.Add("N4", Up(p.Address.City), p.Address.State, p.Address.Zip);
-                t271.Add("DMG", "D8", D(p.BirthDate), p.Sex == Sex.Female ? "F" : "M");
+                    t271.Add("HL", N(hl), "2", "22", "0");
+                    t271.Add("TRN", "2", trace, "9" + clinic.Tin);
+                    t271.Add("NM1", "IL", "1", Up(p.Family), Up(p.Given), p.Middle[..1], "", "", "MI", c.MemberId);
+                    t271.Add("N3", Up(p.Address.Line));
+                    t271.Add("N4", Up(p.Address.City), p.Address.State, p.Address.Zip);
+                    t271.Add("DMG", "D8", D(p.BirthDate), p.Sex == Sex.Female ? "F" : "M");
+                }
                 var active = c.Covers(asked);
                 t271.Add("DTP", active ? "346" : "347", "D8", D(active ? c.Start : c.End!.Value));
                 var type = payer.Kind switch { PayerKind.Medicare => "MB", PayerKind.Medicaid => "MC", _ => "C1" };
@@ -210,8 +300,8 @@ public sealed class X12Writer(Population population)
                 if (c.Copay > 0) t271.Add("EB", "B", "IND", "98", type, "", "27", M(c.Copay));
                 if (c.Deductible > 0)
                 {
-                    var used = population.Patients.First(x => x.Person == p).Claims.Where(x => x.Coverage == c && x.Encounter.Start.Year == asked.Year)
-                        .SelectMany(x => x.Lines).SelectMany(l => l.Adjustments).Where(x => x.Group == "PR" && x.Reason == Codes.Deductible).Sum(x => x.Amount);
+                    var used = population.Patients.First(x => x.Person == p).Claims.Where(x => x.Coverage == c && x.Encounter.Start.Year == asked.Year && !(x.Institutional && x.Encounter.IsInpatient && c.Payer.Kind == PayerKind.Medicare))
+                        .SelectMany(x => x.AllAdjustments).Where(x => x.Group == "PR" && x.Reason == Codes.Deductible).Sum(x => x.Amount);
                     t271.Add("EB", "C", "IND", "30", type, "", "23", M(c.Deductible));
                     t271.Add("EB", "C", "IND", "30", type, "", "29", M(Math.Max(0, c.Deductible - used)));
                 }
