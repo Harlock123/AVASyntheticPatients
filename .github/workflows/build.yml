@@ -108,7 +108,7 @@ jobs:
         run: |
           # Retry GitHub API calls a few times: a transient error must not leave a half-done release.
           retry() { for i in 1 2 3 4; do "$@" && return 0; echo "attempt $i failed: $*" >&2; sleep $((i * 15)); done; return 1; }
-          notes="Built automatically from ${GITHUB_SHA::7} on main. Unzip or untar and run AVASyntheticPatients (./AVASyntheticPatients on Linux and macOS, AVASyntheticPatients.exe on Windows)."
+          notes="Built automatically from ${GITHUB_SHA::7} on main. Unzip or untar and run AVASyntheticPatients (./AVASyntheticPatients on Linux and macOS, AVASyntheticPatients.exe on Windows). The user guide is AVASyntheticPatients-User-Guide.pdf."
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             retry gh release create "$GITHUB_REF_NAME" artifacts/* --title "AVASyntheticPatients $GITHUB_REF_NAME" --generate-notes
           elif gh release view latest >/dev/null 2>&1; then
