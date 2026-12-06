@@ -68,6 +68,10 @@ Builds for Windows, macOS and Linux (Intel/AMD and ARM) are on the
 [latest release](https://github.com/Harlock123/AVASyntheticPatients/releases/latest). Unzip or untar and run
 `AVASyntheticPatients` (`AVASyntheticPatients.exe` on Windows); nothing else needs installing.
 
+The **[user guide (PDF)](https://github.com/Harlock123/AVASyntheticPatients/releases/latest/download/AVASyntheticPatients-User-Guide.pdf)**
+covers every feature, with screenshots. It comes with every release, and a Word copy is in
+[docs/manual](docs/manual), where `build.sh` retakes the screenshots and rebuilds both.
+
 ## Using it
 
 Set who you want on the left and press **Generate** (Ctrl+G):
