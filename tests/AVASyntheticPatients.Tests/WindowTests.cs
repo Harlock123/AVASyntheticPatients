@@ -260,6 +260,8 @@ public sealed class WindowTests
             Assert.Equal(WindowStartupLocation.CenterOwner, about.WindowStartupLocation);
             Assert.Contains(about.GetVisualDescendants(), v => v is AboutArt);
             Assert.True(about.Ok.IsDefault && about.Ok.IsCancel);
+            Assert.Equal(AboutDialog.GuideUrl, about.Guide.NavigateUri?.ToString());
+            Assert.True(about.Guide.IsVisible);
             if (Environment.GetEnvironmentVariable("ABOUT_PNG") is { Length: > 0 } png) about.CaptureRenderedFrame()?.Save(png);
             about.Ok.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             Settle();

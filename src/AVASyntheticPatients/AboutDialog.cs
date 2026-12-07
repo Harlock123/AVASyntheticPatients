@@ -9,7 +9,13 @@ namespace AVASyntheticPatients;
 /// <summary>Help › About: what the application is for in a few lines, under a picture of it, with one OK button.</summary>
 public sealed class AboutDialog : Window
 {
+    /// <summary>The user guide on the newest full release, so the link never goes stale.</summary>
+    public const string GuideUrl = "https://github.com/Harlock123/AVASyntheticPatients/releases/latest/download/AVASyntheticPatients-User-Guide.pdf";
+
     public Button Ok { get; }
+
+    /// <summary>Opens the user guide (PDF) in the browser.</summary>
+    public HyperlinkButton Guide { get; }
 
     public AboutDialog()
     {
@@ -24,6 +30,12 @@ public sealed class AboutDialog : Window
         var version = typeof(AboutDialog).Assembly.GetName().Version?.ToString(3) ?? "";
         Ok = new Button { Content = "OK", MinWidth = 96, IsDefault = true, IsCancel = true, HorizontalAlignment = HorizontalAlignment.Right, HorizontalContentAlignment = HorizontalAlignment.Center };
         Ok.Click += (_, _) => Close();
+        Guide = new HyperlinkButton
+        {
+            Content = "User guide (PDF)", NavigateUri = new Uri(GuideUrl), Foreground = Look.Link, Padding = new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        ToolTip.SetTip(Guide, "Every feature, with screenshots: opens in your browser");
 
         Content = new StackPanel
         {
@@ -51,7 +63,7 @@ public sealed class AboutDialog : Window
                          + "The same seed always makes the same people.",
                 },
                 new TextBlock { Text = "Every name, number and record is invented.  ·  MIT licence  ·  Lonnie Watson", FontSize = 11, Foreground = Look.Dim, Margin = new Thickness(0, 4, 0, 4) },
-                Ok,
+                new DockPanel { Children = { Guide, Ok } },
             },
         };
     }

@@ -524,7 +524,7 @@ TableOf(["Menu", "Item", "Shortcut", "What it does"], [
   ["AI", "Working Folder…", "", "Where the chat and agents write new files."],
   ["AI", "Allow AI Agents (MCP)", "", "Let MCP agents on this computer work with the window."],
   ["AI", "Connect an Agent…", "", "Commands for agents, and the network door."],
-  ["Help", "About", "", "The version, and what the application is for."],
+  ["Help", "About", "", "The version, what the application is for, and a link to this guide."],
 ], [900, 2600, 1700, 4160]);
 Img("about.png", "Help › About.", 4.2);
 
