@@ -155,8 +155,8 @@ H2("Downloading and running");
 P("Builds for Windows, macOS and Linux, on Intel/AMD and ARM, are on the project's releases page: **github.com/Harlock123/AVASyntheticPatients/releases/latest**. Nothing else needs installing: the .NET runtime is included.");
 TableOf(["System", "Download", "To run"], [
   ["Windows (x64, x86, ARM64)", "`AVASyntheticPatients-win-x64.zip` (or `-win-x86`, `-win-arm64`)", "Unzip and run `AVASyntheticPatients.exe`."],
-  ["macOS (Apple silicon, Intel)", "`AVASyntheticPatients-osx-arm64.tar.gz` (or `-osx-x64`)", "Untar and run `AVASyntheticPatients`. The first time, macOS may ask you to allow it in System Settings › Privacy & Security."],
-  ["Linux (x64, ARM64, ARM)", "`AVASyntheticPatients-linux-x64.tar.gz` (or `-linux-arm64`, `-linux-arm`)", "Untar and run `./AVASyntheticPatients`."],
+  ["macOS (Apple silicon, Intel)", "`AVASyntheticPatients-osx-arm64.tar.gz` (or `-osx-x64`)", "Untar and open `AVASyntheticPatients.app`. It isn't signed with a developer certificate, so the first time, right-click it and choose Open (or allow it in System Settings › Privacy & Security)."],
+  ["Linux (x64, ARM64, ARM)", "`AVASyntheticPatients-linux-x64.tar.gz` (or `-linux-arm64`, `-linux-arm`)", "Untar and run `./AVASyntheticPatients`. Run `./AVASyntheticPatients install-desktop` once to put it in the app launcher with its icon (`uninstall-desktop` takes it out)."],
 ], [2300, 3700, 3360]);
 P("To build it yourself you need the .NET 10 SDK: `dotnet run --project src/AVASyntheticPatients` from a copy of the source.");
 H2("The window");

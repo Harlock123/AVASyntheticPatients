@@ -24,6 +24,7 @@ dotnet run --project src/AVASyntheticPatients [--seed N --patients N …]
 dotnet run --project src/AVASyntheticPatients -- --generate FOLDER --seed N --patients N [--formats fhir,hl7,x12:834,837P] [--check]
 dotnet run --project src/AVASyntheticPatients -- --mcp --root FOLDER [--seed N --patients N]   # the MCP server on stdio
 dotnet run --project src/AVASyntheticPatients -- --mcp --attach                               # a bridge to the open window
+dotnet run --project src/AVASyntheticPatients -- install-desktop                              # Linux: the app launcher entry (uninstall-desktop)
 SYNTH_SHOTS=/tmp/shots dotnet test --filter Screenshots                                       # the README's pictures
 SYNTH_LIVE_SERVER=http://localhost:11434 SYNTH_LIVE_MODEL=qwen3:1.7b dotnet test --filter LiveModelTests
 ```
@@ -120,6 +121,13 @@ SYNTH_LIVE_SERVER=http://localhost:11434 SYNTH_LIVE_MODEL=qwen3:1.7b dotnet test
   chat tests answer from the fake servers.
 - **Big text goes in a `CodeView`**, never a text block with a `Run` per token: Avalonia lays those out at a few
   thousand runs a second, and one patient's FHIR Bundle is 70,000 tokens.
+- **The icon** is drawn in `src/AVASyntheticPatients/Assets/Icon/AppIcon.svg` (and `AppIcon-small.svg` for 16 to 24
+  px); run `Assets/Icon/make-icons.sh` after changing either and commit the `.ico`, `.png` and `.icns` it writes.
+  Every window gets the icon from a style in `App.cs`, so new windows (and dialogs made with `new Window`) need
+  nothing. On macOS the build (`build.yml`, on Linux, no codesign: the SDK signs ad hoc) puts everything published in
+  `AVASyntheticPatients.app/Contents/MacOS` with `AppIcon.icns` and `packaging/macos/Info.plist`. On Linux,
+  `AVASyntheticPatients install-desktop` (`DesktopEntry.cs`, run by `Program` before anything else) writes a desktop
+  entry whose `StartupWMClass` is the window's X11 class, the assembly name `AVASyntheticPatients`.
 - **Don't name a Window method `Show()`**: it hides `Window.Show` and breaks the headless tests (`ShowSettings`,
   `ShowView`).
 

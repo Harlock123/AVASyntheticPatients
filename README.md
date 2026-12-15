@@ -65,8 +65,26 @@ for every reason" and write them where you want.
 ## Download
 
 Builds for Windows, macOS and Linux (Intel/AMD and ARM) are on the
-[latest release](https://github.com/Harlock123/AVASyntheticPatients/releases/latest). Unzip or untar and run
-`AVASyntheticPatients` (`AVASyntheticPatients.exe` on Windows); nothing else needs installing.
+[latest release](https://github.com/Harlock123/AVASyntheticPatients/releases/latest); nothing else needs installing.
+Unzip or untar it, then:
+
+- **Windows:** run `AVASyntheticPatients.exe`.
+- **macOS:** open `AVASyntheticPatients.app` (drag it to Applications if you like). It opens as an app, with its icon in
+  Finder and the Dock. It isn't signed with a developer certificate, so the first time, right-click it and choose
+  **Open** (or run `xattr -dr com.apple.quarantine AVASyntheticPatients.app`).
+- **Linux:** run `./AVASyntheticPatients`. To put it in the app launcher (Omarchy's included) with its icon, run
+  `./AVASyntheticPatients install-desktop` once, and again if you move it; `./AVASyntheticPatients uninstall-desktop`
+  takes it out. It writes `~/.local/share/applications/avasyntheticpatients.desktop` and the icon, and needs no root.
+
+On macOS the command line (`--generate`, `--mcp`) is the program inside the bundle:
+`AVASyntheticPatients.app/Contents/MacOS/AVASyntheticPatients`.
+
+**The icon** (the generator's own): a made-up patient assembled from dots, with a sparkle. It is drawn in
+`src/AVASyntheticPatients/Assets/Icon/AppIcon.svg` (and `AppIcon-small.svg`, pixel by pixel, for 16 to 24 px);
+`make-icons.sh` beside them renders `AppIcon.ico` (the Windows .exe's icon, and every window's by a style in `App.cs`),
+`AppIcon.png` (the Linux desktop entry's) and `AppIcon.icns` (the macOS app bundle's, with
+`packaging/macos/Info.plist`). The bundle is made on Linux like every other build: the SDK has already signed the
+program ad hoc, which is all Apple silicon asks.
 
 The **[user guide (PDF)](https://github.com/Harlock123/AVASyntheticPatients/releases/latest/download/AVASyntheticPatients-User-Guide.pdf)**
 covers every feature, with screenshots. It comes with every release, and a Word copy is in
@@ -367,6 +385,7 @@ You need the [.NET 10 SDK](https://dotnet.microsoft.com/download).
 dotnet build AVASyntheticPatients.slnx
 dotnet run --project src/AVASyntheticPatients
 dotnet run --project src/AVASyntheticPatients -- --generate /tmp/synthetic --patients 50 --check
+dotnet run --project src/AVASyntheticPatients -- install-desktop   # Linux: the app launcher entry (uninstall-desktop)
 dotnet test AVASyntheticPatients.slnx
 ```
 

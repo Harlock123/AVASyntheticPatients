@@ -1,5 +1,7 @@
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Platform;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
 
@@ -11,6 +13,11 @@ public sealed class App : Application
     {
         Styles.Add(new FluentTheme());
         Styles.Add(new Avalonia.Markup.Xaml.Styling.StyleInclude(new Uri("avares://AVASyntheticPatients/")) { Source = new Uri("avares://AvaloniaEdit/Themes/Fluent/AvaloniaEdit.xaml") });
+        // Every window (the main one, the chat's, every dialog) wears the app's icon, so a new one does too.
+        Styles.Add(new Style(x => x.Is<Window>())
+        {
+            Setters = { new Setter(Window.IconProperty, new WindowIcon(AssetLoader.Open(new Uri("avares://AVASyntheticPatients/Assets/Icon/AppIcon.ico")))) },
+        });
         RequestedThemeVariant = ThemeVariant.Dark;
     }
 

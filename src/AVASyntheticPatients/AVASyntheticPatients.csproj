@@ -7,6 +7,8 @@
     <RootNamespace>AVASyntheticPatients</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <!-- The .exe's icon on Windows (Explorer, shortcuts, the taskbar). Assets/Icon/make-icons.sh makes it. -->
+    <ApplicationIcon>Assets\Icon\AppIcon.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="11.3.12" />
@@ -25,6 +27,12 @@
     <PackageReference Include="Avalonia.AvaloniaEdit" Version="11.4.1" />
     <ProjectReference Include="..\AVASyntheticPatients.Core\AVASyntheticPatients.Core.csproj" />
     <ProjectReference Include="..\AVASyntheticPatients.Mcp\AVASyntheticPatients.Mcp.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Every window's icon (App.cs's Window style): the title bar, and the taskbar on Windows and X11. -->
+    <AvaloniaResource Include="Assets\Icon\AppIcon.ico" />
+    <!-- The 512 px picture install-desktop puts beside the Linux desktop entry. -->
+    <EmbeddedResource Include="Assets\Icon\AppIcon.png" LogicalName="AppIcon.png" />
   </ItemGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
